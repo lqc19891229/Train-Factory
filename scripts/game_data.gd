@@ -81,6 +81,15 @@ const CARS = {
 		],
 	},
 }
+# Blueprint ownership and construction are separate. Costs are per carriage.
+const BUILD_COSTS = {
+	"mechanic": {"credits": 12, "materials": {"metal": 3, "electro": 1}},
+	"electronics": {"credits": 14, "materials": {"metal": 2, "electro": 2}},
+	"chemical": {"credits": 18, "materials": {"metal": 3, "chem": 2, "parts": 1}},
+	"bio": {"credits": 10, "materials": {"metal": 2, "chem": 1}},
+	"refinery": {"credits": 20, "materials": {"metal": 3, "electro": 1, "board": 1}},
+	"medical": {"credits": 15, "materials": {"metal": 2, "chem": 2}},
+}
 const STATIONS = [
 	{"name": "红锈拆车场", "kind": "拆解聚落", "raw": ["scrap", "ewaste", "cell"], "desc": "露天堆放着报废的运输机械。"},
 	{"name": "霓虹旧市", "kind": "黑市", "raw": ["ewaste", "cell", "scrap"], "desc": "废旧终端与改造零件流入这里。"},
@@ -102,3 +111,9 @@ static func amount_text(parts: Dictionary) -> String:
 	for id in parts:
 		text.append("%s ×%d" % [item_name(id), int(parts[id])])
 	return " + ".join(text)
+
+static func build_cost_text(id: String) -> String:
+	if not BUILD_COSTS.has(id):
+		return "初始编组"
+	var cost = BUILD_COSTS[id]
+	return "%dC + %s" % [cost["credits"], amount_text(cost["materials"])]
