@@ -15,6 +15,7 @@ var station: Dictionary = {}
 var routes: Array = []
 var destination: Dictionary = {}
 var draft: Array = []
+var unlocked_blueprints: Array[String] = []
 var initial_draft = true
 var phase = "station"
 var remaining = 0
@@ -34,6 +35,10 @@ func start():
 	inventory["cell"] = 3
 	inventory["fungus"] = 3
 	inventory["fuel"] = 10
+	# The starter kit covers any of the opening blueprint choices.
+	inventory["metal"] = 4
+	inventory["electro"] = 3
+	inventory["chem"] = 2
 	credits = 65
 	crew = 4
 	rep = 0
@@ -42,6 +47,7 @@ func start():
 	routes.clear()
 	destination.clear()
 	draft.clear()
+	unlocked_blueprints.clear()
 	phase = "station"
 	remaining = 0
 	distance = 0
@@ -54,7 +60,7 @@ func start():
 	add_car("recycler")
 	initial_draft = true
 	make_draft(true)
-	record("远征开始。先选一张免费蓝图，再采集本站资源。")
+	record("远征开始。选择蓝图，然后用起始建材建造首节生产车厢。")
 
 func record(message: String):
 	log.push_front(message)
@@ -84,12 +90,7 @@ func make_draft(first: bool = false):
 		return
 	var pool: Array = []
 	for id in Data.CARS:
-		var exists = false
-		for car in cars:
-			if car["id"] == id:
-				exists = true
-				break
-		if not exists and id != "recycler":
+		if id != "recycler" and not has_car(id) and not unlocked_blueprints.has(id):
 			pool.append(id)
 	if first:
 		# Starter options all have recipes that make saleable goods.
@@ -101,13 +102,54 @@ func make_draft(first: bool = false):
 func choose_blueprint(id: String):
 	if phase != "station" or not draft.has(id) or cars.size() >= MAX_CARS:
 		return
-	add_car(id)
+	if not unlocked_blueprints.has(id):
+		unlocked_blueprints.append(id)
 	draft.clear()
 	var starter = initial_draft
 	initial_draft = false
-	record("蓝图建成：%s。新增工作岗位可手动分配。" % Data.CARS[id]["name"])
+	record("蓝图已解锁：%s。前往中栏建造，或保留蓝图以后再建。" % Data.CARS[id]["name"])
 	if starter or routes.is_empty():
 		generate_routes()
+
+func has_car(id: String) -> bool:
+	for car in cars:
+		if car["id"] == id:
+			return true
+	return false
+
+func pending_blueprints() -> Array[String]:
+	var pending: Array[String] = []
+	for id in unlocked_blueprints:
+		if not has_car(id):
+			pending.append(id)
+	return pending
+
+func build_shortfall(id: String) -> Dictionary:
+	var shortage = {}
+	if not Data.BUILD_COSTS.has(id):
+		return shortage
+	var cost = Data.BUILD_COSTS[id]
+	var missing_credits = maxi(0, int(cost["credits"]) - credits)
+	if missing_credits > 0:
+		shortage["credits"] = missing_credits
+	for item_id in cost["materials"]:
+		var missing = maxi(0, int(cost["materials"][item_id]) - stock(item_id))
+		if missing > 0:
+			shortage[item_id] = missing
+	return shortage
+
+func can_build(id: String) -> bool:
+	return phase == "station" and Data.BUILD_COSTS.has(id) and unlocked_blueprints.has(id) and not has_car(id) and cars.size() < MAX_CARS and build_shortfall(id).is_empty()
+
+func build_car(id: String):
+	if not can_build(id):
+		return
+	var cost = Data.BUILD_COSTS[id]
+	credits -= int(cost["credits"])
+	for item_id in cost["materials"]:
+		change_stock(item_id, -int(cost["materials"][item_id]))
+	add_car(id)
+	record("建成%s。消耗 %s；车厢已加入列车。" % [Data.CARS[id]["name"], Data.build_cost_text(id)])
 
 func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 	var result = definition.duplicate(true)
@@ -119,6 +161,9 @@ func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 		market[id] = rng.randi_range(3, 7) if deposits.has(id) else rng.randi_range(1, 3)
 	for id in ["metal", "electro", "chem"]:
 		market[id] = rng.randi_range(1, 3)
+	# Limited advanced construction supply prevents a blueprint from being permanently unusable.
+	market["parts"] = 1
+	market["board"] = 1
 	result["deposits"] = deposits
 	result["market"] = market
 	result["order"] = order.duplicate(true)
@@ -179,8 +224,14 @@ func hire():
 
 func available_goods() -> Array:
 	var goods: Array = []
+	var planned_ids: Array = []
 	for car in cars:
-		for recipe in Data.CARS[car["id"]]["recipes"]:
+		planned_ids.append(car["id"])
+	# A route forecast can include recipes from an unlocked, not-yet-built carriage.
+	for id in pending_blueprints():
+		planned_ids.append(id)
+	for car_id in planned_ids:
+		for recipe in Data.CARS[car_id]["recipes"]:
 			for id in recipe["output"]:
 				if Data.GOODS.has(id) and not goods.has(id):
 					goods.append(id)

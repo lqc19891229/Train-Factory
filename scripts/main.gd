@@ -166,7 +166,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY  /  工业贸易远征", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.2  /  工业贸易远征", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -197,7 +197,7 @@ func clear_content(parent: Node):
 func action(method: String, args: Array):
 	var before = game.phase
 	game.callv(method, args)
-	refresh(before != game.phase or method in ["start", "fulfill", "choose_blueprint"])
+	refresh(before != game.phase or method in ["start", "fulfill", "choose_blueprint", "build_car"])
 
 func recipe_changed(recipe_index: int, car_index: int):
 	game.set_recipe(car_index, recipe_index)
@@ -215,7 +215,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "远征结算"
-	header_sub.text = "TRAIN FACTORY  /  %s" % phase_text
+	header_sub.text = "TRAIN FACTORY V0.2  /  %s" % phase_text
 	header_stats.text = "信用点 %dC      燃料 %d      工人 %d/%d      声望 %d/%d      航段 %d/%d" % [
 		game.credits, game.stock("fuel"), game.allocated(), game.crew, game.rep, RunState.GOAL_REP, game.legs, RunState.MAX_LEGS]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
@@ -276,6 +276,8 @@ func render_left():
 			label(left_content, "订单奖励已获得，请先选择新蓝图再出发。", 14, GOLD)
 		elif game.routes.is_empty():
 			label(left_content, "旅程已到最后一站。请完成订单或结束远征。", 14, GOLD)
+		if game.cars.size() == 1 and not game.pending_blueprints().is_empty():
+			label(left_content, "建议先在中栏建造首节生产车厢。起始建材已补给。", 14, GOLD)
 		for i in range(game.routes.size()):
 			var route = game.routes[i]
 			var target = route["station"]
@@ -311,6 +313,7 @@ func render_center():
 	label(topline, "工人：%d 已分配 / %d" % [game.allocated(), game.crew], 18)
 	button(topline, "招募 +1 · 30C", "hire", [], game.phase == "station" and game.credits >= 30 and game.crew < RunState.MAX_CREW)
 	label(crew_card, "车厢从前向后生产；上一节当回合产出的材料可以被下一节使用。", 14, MUTED)
+	render_construction()
 	for i in range(game.cars.size()):
 		var car_value = game.cars[i]
 		var spec = Data.CARS[car_value["id"]]
@@ -340,7 +343,39 @@ func render_center():
 		label(box, car_value["last"], 14, ACCENT if str(car_value["last"]).begins_with("执行") else MUTED)
 	var capacity = card(center_content)
 	label(capacity, "车厢编组 %d / %d" % [game.cars.size(), RunState.MAX_CARS], 16, GOLD)
-	label(capacity, "初始蓝图与订单奖励免费建成车厢；受工人数量与车厢上限约束。", 14, MUTED)
+	label(capacity, "蓝图可保留，建造受材料、信用点、可用工人及车厢上限约束。", 14, MUTED)
+
+func render_construction():
+	var pending = game.pending_blueprints()
+	if pending.is_empty():
+		return
+	section(center_content, "已解锁 · 待建造")
+	for id in pending:
+		var spec = Data.CARS[id]
+		var cost = Data.BUILD_COSTS[id]
+		var project_card = card(center_content, spec["color"])
+		label(project_card, spec["name"] + " · 建造方案", 18, spec["color"])
+		label(project_card, "岗位 %d  |  %s" % [spec["slots"], spec["desc"]], 14, MUTED)
+		var funds_ok = game.credits >= int(cost["credits"])
+		label(project_card, "信用点 %d / %dC" % [game.credits, cost["credits"]], 14, ACCENT if funds_ok else BAD)
+		for item_id in cost["materials"]:
+			var wanted = int(cost["materials"][item_id])
+			var owned = game.stock(item_id)
+			var material_row = hbox(project_card)
+			label(material_row, "%s  %d / %d" % [Data.item_name(item_id), owned, wanted], 14, ACCENT if owned >= wanted else BAD)
+			if owned < wanted and game.phase == "station":
+				var missing = wanted - owned
+				var price = game.buy_price(item_id)
+				var available = int(game.station["market"].get(item_id, 0))
+				var qty = mini(missing, available)
+				var afford = mini(qty, int(game.credits / price))
+				if afford > 0:
+					button(material_row, "补购%d · %dC" % [afford, afford * price], "buy", [item_id, afford])
+		if game.phase == "travel":
+			label(project_card, "蓝图已保留。抵达下一站后可施工。", 14, GOLD)
+		elif game.phase == "station" and not game.build_shortfall(id).is_empty():
+			label(project_card, "红色项目为缺少的建造物资。可以购买或在旅途中生产后再建。", 13, MUTED)
+		button(project_card, "建造并加入列车", "build_car", [id], game.can_build(id), true)
 
 func render_right():
 	if game.phase == "travel":
@@ -363,14 +398,15 @@ func render_right():
 		return
 	if not game.draft.is_empty():
 		section(right_content, "蓝图三选一")
-		label(right_content, "免费建成一节车厢。效率星级体现在各配方材料消耗与产量。", 14, MUTED)
+		label(right_content, "选择后解锁建造权限；可在中栏查看材料、补购并施工，也可以保留到以后。", 14, MUTED)
 		for id in game.draft:
 			var spec = Data.CARS[id]
 			var draft_card = card(right_content, spec["color"])
 			label(draft_card, spec["name"] + " · " + spec["tag"], 17, spec["color"])
+			label(draft_card, "建造费用：" + Data.build_cost_text(id), 14, GOLD)
 			for recipe in spec["recipes"]:
 				label(draft_card, "%s  %s：%s → %s" % ["★".repeat(recipe["grade"]), recipe["name"], Data.amount_text(recipe["input"]), Data.amount_text(recipe["output"])], 13)
-			button(draft_card, "选择蓝图", "choose_blueprint", [id], true, true)
+			button(draft_card, "解锁蓝图", "choose_blueprint", [id], true, true)
 	else:
 		var order = game.station["order"]
 		section(right_content, "聚落订单")
