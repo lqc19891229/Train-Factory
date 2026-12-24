@@ -82,7 +82,7 @@ func allocated() -> int:
 func add_car(id: String):
 	var free_workers = crew - allocated()
 	var workers = mini(1, free_workers)
-	cars.append({"id": id, "workers": workers, "recipe": 0, "last": "等待生产"})
+	cars.append({"id": id, "workers": workers, "recipe": 0, "material_mode": -1, "last": "等待生产"})
 
 func make_draft(first: bool = false):
 	draft.clear()
@@ -164,6 +164,10 @@ func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 	# Limited advanced construction supply prevents a blueprint from being permanently unusable.
 	market["parts"] = 1
 	market["board"] = 1
+	# Later stations have small stocks of intermediate components, not finished modules.
+	if legs >= 1:
+		market["alloy"] = 1
+		market["sensor"] = 1
 	result["deposits"] = deposits
 	result["market"] = market
 	result["order"] = order.duplicate(true)
@@ -192,7 +196,76 @@ func set_recipe(car_index: int, recipe_index: int):
 	var list = Data.CARS[cars[car_index]["id"]]["recipes"]
 	if recipe_index >= 0 and recipe_index < list.size():
 		cars[car_index]["recipe"] = recipe_index
-		cars[car_index]["last"] = "配方已设置"
+		cars[car_index]["material_mode"] = -1
+		cars[car_index]["last"] = "配方已设置 · 自动替代"
+
+func set_material_mode(car_index: int, mode: int):
+	if phase == "ended" or car_index < 0 or car_index >= cars.size():
+		return
+	var plans = Data.material_plans(recipe_for(car_index))
+	if mode < -1 or mode >= plans.size():
+		return
+	cars[car_index]["material_mode"] = mode
+	cars[car_index]["last"] = "用料已设置：自动替代" if mode == -1 else "用料已设置：" + str(plans[mode]["name"])
+
+func missing_materials(inputs: Dictionary) -> Dictionary:
+	var missing = {}
+	for id in inputs:
+		var deficit = int(inputs[id]) - stock(id)
+		if deficit > 0:
+			missing[id] = deficit
+	return missing
+
+func _fits_materials(inputs: Dictionary, available: Dictionary) -> bool:
+	for id in inputs:
+		if int(available.get(id, 0)) < int(inputs[id]):
+			return false
+	return true
+
+func _choose_material_plan(plans: Array, mode: int, available: Dictionary) -> int:
+	if mode >= 0:
+		if mode < plans.size() and _fits_materials(plans[mode]["input"], available):
+			return mode
+		return -1
+	for i in range(plans.size()):
+		if _fits_materials(plans[i]["input"], available):
+			return i
+	return -1
+
+func _execute_recipe_once(recipe: Dictionary, plans: Array, mode: int, available: Dictionary) -> int:
+	var plan_index = _choose_material_plan(plans, mode, available)
+	if plan_index < 0:
+		return -1
+	# All ingredients in one complete plan must be affordable before anything is consumed.
+	var inputs = plans[plan_index]["input"]
+	for id in inputs:
+		available[id] = int(available.get(id, 0)) - int(inputs[id])
+	for id in recipe["output"]:
+		available[id] = int(available.get(id, 0)) + int(recipe["output"][id])
+	return plan_index
+
+func preview_production(car_index: int) -> Dictionary:
+	var car = cars[car_index]
+	var recipe = recipe_for(car_index)
+	var plans = Data.material_plans(recipe)
+	var simulated_stock = inventory.duplicate()
+	var mode = int(car.get("material_mode", -1))
+	var result = {"count": 0, "uses": {}}
+	for _worker in range(int(car["workers"])):
+		var plan_index = _execute_recipe_once(recipe, plans, mode, simulated_stock)
+		if plan_index < 0:
+			break
+		result["count"] += 1
+		result["uses"][plan_index] = int(result["uses"].get(plan_index, 0)) + 1
+	return result
+
+func material_usage_text(recipe: Dictionary, uses: Dictionary) -> String:
+	var plans = Data.material_plans(recipe)
+	var descriptions: Array[String] = []
+	for i in range(plans.size()):
+		if uses.has(i):
+			descriptions.append("%s ×%d" % [plans[i]["name"], uses[i]])
+	return " / ".join(descriptions)
 
 func adjust_worker(car_index: int, delta: int):
 	if phase == "ended" or car_index < 0 or car_index >= cars.size():
@@ -227,19 +300,50 @@ func available_goods() -> Array:
 	var planned_ids: Array = []
 	for car in cars:
 		planned_ids.append(car["id"])
-	# A route forecast can include recipes from an unlocked, not-yet-built carriage.
+	# Forecasts may include unlocked blueprints. This is a resource-type reachability
+	# check, not a promise that the player owns enough quantities for the order.
 	for id in pending_blueprints():
 		planned_ids.append(id)
-	for car_id in planned_ids:
-		for recipe in Data.CARS[car_id]["recipes"]:
-			for id in recipe["output"]:
-				if Data.GOODS.has(id) and not goods.has(id):
-					goods.append(id)
+	var supply = {}
+	for id in Data.RAW:
+		supply[id] = true
+	for id in inventory:
+		if stock(id) > 0:
+			supply[id] = true
+	for id in station.get("market", {}):
+		if int(station["market"][id]) > 0:
+			supply[id] = true
+	# Expand the obtainable material set through compatible recipes until stable.
+	var changed = true
+	while changed:
+		changed = false
+		for car_id in planned_ids:
+			for recipe in Data.CARS[car_id]["recipes"]:
+				var reachable = false
+				for material_plan in Data.material_plans(recipe):
+					var ingredients_reachable = true
+					for id in material_plan["input"]:
+						if not supply.has(id):
+							ingredients_reachable = false
+							break
+					if ingredients_reachable:
+						reachable = true
+						break
+				if not reachable:
+					continue
+				for id in recipe["output"]:
+					if not supply.has(id):
+						supply[id] = true
+						changed = true
+					if Data.GOODS.has(id) and not goods.has(id):
+						goods.append(id)
 	return goods
 
 func make_order(item: String, long_route: bool) -> Dictionary:
 	var amount = 4 if long_route else 3
-	if item == "food":
+	if Data.ADVANCED_GOODS.has(item):
+		amount = 2 if long_route else 1
+	elif item == "food":
 		amount += 1
 	return {"item": item, "qty": amount, "pay": int(Data.ITEMS[item]["price"]) * amount + (18 if long_route else 12), "rep": 2}
 
@@ -252,21 +356,39 @@ func generate_routes():
 		if def["name"] != station["name"]:
 			choices.append(def)
 	var available = available_goods()
-	if available.is_empty():
-		available = Data.GOODS.duplicate()
+	var ordinary: Array = []
+	for item in available:
+		if Data.BASIC_GOODS.has(item):
+			ordinary.append(item)
+	if ordinary.is_empty():
+		ordinary = Data.BASIC_GOODS.duplicate()
 	var first_def = choices.pop_at(rng.randi_range(0, choices.size() - 1))
-	var first_item = available[rng.randi_range(0, available.size() - 1)]
+	var first_item = ordinary[rng.randi_range(0, ordinary.size() - 1)]
 	var first_order = make_order(first_item, false)
 	routes.append({"station": make_station(first_def, first_order), "ticks": 3, "label": "常规线路"})
 	var second_def = choices.pop_at(rng.randi_range(0, choices.size() - 1))
-	var wanted = Data.GOODS.duplicate()
+	var wanted = Data.BASIC_GOODS.duplicate()
 	wanted.erase(first_item)
+	var route_label = "长途线路"
+	# Advanced orders are an optional branch after the first two completed legs.
+	# Keep the ordinary route available regardless of advanced manufacturing plans.
+	if legs >= 2:
+		var advanced: Array = []
+		for item in available:
+			if Data.ADVANCED_GOODS.has(item):
+				advanced.append(item)
+		if not advanced.is_empty():
+			wanted = advanced
+			route_label = "高阶订单线路"
 	var second_item = wanted[rng.randi_range(0, wanted.size() - 1)]
 	var second_order = make_order(second_item, true)
-	routes.append({"station": make_station(second_def, second_order), "ticks": 4, "label": "长途线路"})
+	routes.append({"station": make_station(second_def, second_order), "ticks": 4, "label": route_label})
 
 func buy_price(id: String) -> int:
-	return int(Data.ITEMS[id]["price"]) + (0 if id == "fuel" else 1)
+	if id == "fuel":
+		return int(Data.ITEMS[id]["price"])
+	# Demand premiums must never allow unlimited sell-and-buy profit.
+	return maxi(int(Data.ITEMS[id]["price"]) + 1, sell_price(id) + 1)
 
 func sell_price(id: String) -> int:
 	var base = int(Data.ITEMS[id]["price"])
@@ -332,29 +454,27 @@ func depart(index: int):
 func produce(car_index: int):
 	var car = cars[car_index]
 	var recipe = recipe_for(car_index)
+	var plans = Data.material_plans(recipe)
+	var mode = int(car.get("material_mode", -1))
 	var count = 0
+	var uses = {}
 	for _worker in range(int(car["workers"])):
-		var possible = true
-		for id in recipe["input"]:
-			if stock(id) < int(recipe["input"][id]):
-				possible = false
-				break
-		if not possible:
+		var plan_index = _execute_recipe_once(recipe, plans, mode, inventory)
+		if plan_index < 0:
 			break
-		for id in recipe["input"]:
-			change_stock(id, -int(recipe["input"][id]))
-		for id in recipe["output"]:
-			change_stock(id, int(recipe["output"][id]))
+		uses[plan_index] = int(uses.get(plan_index, 0)) + 1
 		count += 1
 	if count > 0:
 		var total_outputs = {}
 		for id in recipe["output"]:
 			total_outputs[id] = int(recipe["output"][id]) * count
-		car["last"] = "执行 %d 次 · 产出 %s" % [count, Data.amount_text(total_outputs)]
+		car["last"] = "执行 %d 次 · 产出 %s\n用料：%s" % [count, Data.amount_text(total_outputs), material_usage_text(recipe, uses)]
 	elif int(car["workers"]) == 0:
 		car["last"] = "待机 · 未分配工人"
+	elif mode >= 0:
+		car["last"] = "停产 · 指定方案缺料"
 	else:
-		car["last"] = "停产 · 原料不足"
+		car["last"] = "停产 · 所有用料方案均不足"
 	return count
 
 func step():
