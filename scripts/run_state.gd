@@ -7,6 +7,9 @@ const MAX_CREW = 8
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
+var modules: Dictionary = {}
+var next_car_uid = 1
+var next_module_uid = 1
 var credits = 65
 var crew = 4
 var rep = 0
@@ -44,6 +47,9 @@ func start():
 	rep = 0
 	legs = 0
 	cars.clear()
+	modules.clear()
+	next_car_uid = 1
+	next_module_uid = 1
 	routes.clear()
 	destination.clear()
 	draft.clear()
@@ -55,12 +61,15 @@ func start():
 	end_reason = ""
 	last_order = ""
 	log.clear()
-	station = make_station({"name": "零号工业站", "kind": "起点", "raw": Data.RAW, "desc": "一列旧机车、一节拆解车，以及一份新蓝图。"}, {})
+	station = make_station({"name": "零号工业站", "kind": "起点", "raw": Data.RAW, "desc": "一列旧机车、一节标准车厢、一台拆解模块，以及一份新蓝图。"}, {})
 	station["deposits"] = {"scrap": 12, "ewaste": 12, "cell": 9, "fungus": 9}
-	add_car("recycler")
+	var car_uid = add_car("standard")
+	unlocked_blueprints.append("recycler")
+	var module_uid = add_module("recycler")
+	place_module(module_uid, car_uid, Vector2i.ZERO)
 	initial_draft = true
 	make_draft(true)
-	record("远征开始。选择蓝图，然后用起始建材建造首节生产车厢。")
+	record("远征开始。解锁新模块蓝图，制造后放进车厢的空格。")
 
 func record(message: String):
 	log.push_front(message)
@@ -75,22 +84,136 @@ func change_stock(id: String, delta: int):
 
 func allocated() -> int:
 	var total = 0
-	for car in cars:
-		total += int(car["workers"])
+	for module in modules.values():
+		if module["car_uid"] != -1:
+			total += int(module["workers"])
 	return total
 
-func add_car(id: String):
-	var free_workers = crew - allocated()
-	var workers = mini(1, free_workers)
-	cars.append({"id": id, "workers": workers, "recipe": 0, "material_mode": -1, "last": "等待生产"})
+func car_index(uid: int) -> int:
+	for i in range(cars.size()):
+		if cars[i]["uid"] == uid:
+			return i
+	return -1
+
+func car_for(uid: int) -> Dictionary:
+	var index = car_index(uid)
+	return cars[index] if index >= 0 else {}
+
+func car_size(uid: int) -> Vector2i:
+	var car = car_for(uid)
+	return Data.CARRIAGES[car["id"]]["size"] if not car.is_empty() else Vector2i.ZERO
+
+func add_car(id: String) -> int:
+	var uid = next_car_uid
+	next_car_uid += 1
+	cars.append({"uid": uid, "id": id})
+	return uid
+
+func add_module(id: String) -> int:
+	var uid = next_module_uid
+	next_module_uid += 1
+	modules[uid] = {"id": id, "uid": uid, "car_uid": -1, "pos": Vector2i.ZERO, "rotated": false,
+		"workers": 0, "recipe": 0, "material_mode": -1, "last": "待安装"}
+	return uid
+
+func module_size(uid: int, rotated: bool) -> Vector2i:
+	var dim: Vector2i = Data.MODULES[modules[uid]["id"]]["size"]
+	return Vector2i(dim.y, dim.x) if rotated else dim
+
+func modules_in_car(uid: int) -> Array:
+	var result: Array = []
+	for module in modules.values():
+		if module["car_uid"] == uid:
+			result.append(module)
+	result.sort_custom(func(a, b):
+		var ap: Vector2i = a["pos"]
+		var bp: Vector2i = b["pos"]
+		return ap.y < bp.y if ap.x == bp.x else ap.x < bp.x
+	)
+	return result
+
+func stored_modules() -> Array:
+	return modules_in_car(-1)
+
+func occupied_cells(car_uid: int) -> int:
+	var total = 0
+	for module in modules_in_car(car_uid):
+		var dim = module_size(module["uid"], module["rotated"])
+		total += dim.x * dim.y
+	return total
+
+func module_at(car_uid: int, cell: Vector2i) -> int:
+	for module in modules_in_car(car_uid):
+		var rect = Rect2i(module["pos"], module_size(module["uid"], module["rotated"]))
+		if rect.has_point(cell):
+			return int(module["uid"])
+	return -1
+
+func can_place(uid: int, car_uid: int, pos: Vector2i, rotated: bool) -> bool:
+	if phase != "station" or not modules.has(uid) or car_index(car_uid) < 0:
+		return false
+	var dim = module_size(uid, rotated)
+	var bounds = Rect2i(Vector2i.ZERO, car_size(car_uid))
+	var rect = Rect2i(pos, dim)
+	if not bounds.encloses(rect):
+		return false
+	for other in modules_in_car(car_uid):
+		if other["uid"] == uid:
+			continue
+		if rect.intersects(Rect2i(other["pos"], module_size(other["uid"], other["rotated"]))):
+			return false
+	return true
+
+func place_module(uid: int, car_uid: int, pos: Vector2i) -> bool:
+	if not modules.has(uid):
+		return false
+	var module = modules[uid]
+	if not can_place(uid, car_uid, pos, module["rotated"]):
+		return false
+	var was_stored = module["car_uid"] == -1
+	module["car_uid"] = car_uid
+	module["pos"] = pos
+	if was_stored:
+		module["workers"] = mini(1, maxi(0, crew - allocated()))
+		module["last"] = "已安装 · 等待生产"
+	record("%s #%d %s至第 %d 节车厢 (%d, %d)。" % [Data.MODULES[module["id"]]["name"], uid,
+		"安装" if was_stored else "移动", car_index(car_uid) + 1, pos.x + 1, pos.y + 1])
+	return true
+
+func can_rotate(uid: int) -> bool:
+	if phase != "station" or not modules.has(uid):
+		return false
+	var module = modules[uid]
+	return module["car_uid"] == -1 or can_place(uid, module["car_uid"], module["pos"], not module["rotated"])
+
+func rotate_module(uid: int) -> bool:
+	if not can_rotate(uid):
+		return false
+	modules[uid]["rotated"] = not modules[uid]["rotated"]
+	return true
+
+func uninstall_module(uid: int) -> bool:
+	if phase != "station" or not modules.has(uid) or modules[uid]["car_uid"] == -1:
+		return false
+	var module = modules[uid]
+	module["car_uid"] = -1
+	module["workers"] = 0
+	module["last"] = "待安装 · 配方已保留"
+	record("拆卸 %s #%d，设备已回到模块库，工人已释放。" % [Data.MODULES[module["id"]]["name"], uid])
+	return true
+
+func production_order() -> Array[int]:
+	var result: Array[int] = []
+	for car in cars:
+		for module in modules_in_car(car["uid"]):
+			result.append(int(module["uid"]))
+	return result
 
 func make_draft(first: bool = false):
 	draft.clear()
-	if cars.size() >= MAX_CARS:
-		return
 	var pool: Array = []
-	for id in Data.CARS:
-		if id != "recycler" and not has_car(id) and not unlocked_blueprints.has(id):
+	for id in Data.MODULES:
+		if not unlocked_blueprints.has(id):
 			pool.append(id)
 	if first:
 		# Starter options all have recipes that make saleable goods.
@@ -100,35 +223,19 @@ func make_draft(first: bool = false):
 		draft.append(pool.pop_at(index))
 
 func choose_blueprint(id: String):
-	if phase != "station" or not draft.has(id) or cars.size() >= MAX_CARS:
+	if phase != "station" or not draft.has(id):
 		return
 	if not unlocked_blueprints.has(id):
 		unlocked_blueprints.append(id)
 	draft.clear()
 	var starter = initial_draft
 	initial_draft = false
-	record("蓝图已解锁：%s。前往中栏建造，或保留蓝图以后再建。" % Data.CARS[id]["name"])
+	record("蓝图已解锁：%s。可重复制造模块，安装在任意有空间的车厢。" % Data.MODULES[id]["name"])
 	if starter or routes.is_empty():
 		generate_routes()
 
-func has_car(id: String) -> bool:
-	for car in cars:
-		if car["id"] == id:
-			return true
-	return false
-
-func pending_blueprints() -> Array[String]:
-	var pending: Array[String] = []
-	for id in unlocked_blueprints:
-		if not has_car(id):
-			pending.append(id)
-	return pending
-
-func build_shortfall(id: String) -> Dictionary:
+func build_shortfall(cost: Dictionary) -> Dictionary:
 	var shortage = {}
-	if not Data.BUILD_COSTS.has(id):
-		return shortage
-	var cost = Data.BUILD_COSTS[id]
 	var missing_credits = maxi(0, int(cost["credits"]) - credits)
 	if missing_credits > 0:
 		shortage["credits"] = missing_credits
@@ -138,18 +245,32 @@ func build_shortfall(id: String) -> Dictionary:
 			shortage[item_id] = missing
 	return shortage
 
-func can_build(id: String) -> bool:
-	return phase == "station" and Data.BUILD_COSTS.has(id) and unlocked_blueprints.has(id) and not has_car(id) and cars.size() < MAX_CARS and build_shortfall(id).is_empty()
-
-func build_car(id: String):
-	if not can_build(id):
-		return
-	var cost = Data.BUILD_COSTS[id]
+func pay_cost(cost: Dictionary):
 	credits -= int(cost["credits"])
 	for item_id in cost["materials"]:
 		change_stock(item_id, -int(cost["materials"][item_id]))
-	add_car(id)
-	record("建成%s。消耗 %s；车厢已加入列车。" % [Data.CARS[id]["name"], Data.build_cost_text(id)])
+
+func can_build_car(id: String) -> bool:
+	return phase == "station" and Data.CARRIAGES.has(id) and cars.size() < MAX_CARS and build_shortfall(Data.CARRIAGES[id]).is_empty()
+
+func build_car(id: String) -> int:
+	if not can_build_car(id):
+		return -1
+	pay_cost(Data.CARRIAGES[id])
+	var uid = add_car(id)
+	record("建成%s。新车厢为空，可安装生产模块。" % Data.CARRIAGES[id]["name"])
+	return uid
+
+func can_build_module(id: String) -> bool:
+	return phase == "station" and Data.MODULE_COSTS.has(id) and unlocked_blueprints.has(id) and build_shortfall(Data.MODULE_COSTS[id]).is_empty()
+
+func build_module(id: String) -> int:
+	if not can_build_module(id):
+		return -1
+	pay_cost(Data.MODULE_COSTS[id])
+	var uid = add_module(id)
+	record("制造 %s #%d。已进入模块库，请安装至车厢。" % [Data.MODULES[id]["name"], uid])
+	return uid
 
 func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 	var result = definition.duplicate(true)
@@ -186,27 +307,27 @@ func collect(id: String):
 	change_stock(id, amount)
 	record("采集 %s ×%d，剩余采集 %d 次。" % [Data.item_name(id), amount, gather_left])
 
-func recipe_for(car_index: int) -> Dictionary:
-	var car = cars[car_index]
-	return Data.CARS[car["id"]]["recipes"][car["recipe"]]
+func recipe_for(uid: int) -> Dictionary:
+	var module = modules[uid]
+	return Data.MODULES[module["id"]]["recipes"][module["recipe"]]
 
-func set_recipe(car_index: int, recipe_index: int):
-	if phase == "ended" or car_index < 0 or car_index >= cars.size():
+func set_recipe(uid: int, recipe_index: int):
+	if phase == "ended" or not modules.has(uid) or modules[uid]["car_uid"] == -1:
 		return
-	var list = Data.CARS[cars[car_index]["id"]]["recipes"]
+	var list = Data.MODULES[modules[uid]["id"]]["recipes"]
 	if recipe_index >= 0 and recipe_index < list.size():
-		cars[car_index]["recipe"] = recipe_index
-		cars[car_index]["material_mode"] = -1
-		cars[car_index]["last"] = "配方已设置 · 自动替代"
+		modules[uid]["recipe"] = recipe_index
+		modules[uid]["material_mode"] = -1
+		modules[uid]["last"] = "配方已设置 · 自动替代"
 
-func set_material_mode(car_index: int, mode: int):
-	if phase == "ended" or car_index < 0 or car_index >= cars.size():
+func set_material_mode(uid: int, mode: int):
+	if phase == "ended" or not modules.has(uid) or modules[uid]["car_uid"] == -1:
 		return
-	var plans = Data.material_plans(recipe_for(car_index))
+	var plans = Data.material_plans(recipe_for(uid))
 	if mode < -1 or mode >= plans.size():
 		return
-	cars[car_index]["material_mode"] = mode
-	cars[car_index]["last"] = "用料已设置：自动替代" if mode == -1 else "用料已设置：" + str(plans[mode]["name"])
+	modules[uid]["material_mode"] = mode
+	modules[uid]["last"] = "用料已设置：自动替代" if mode == -1 else "用料已设置：" + str(plans[mode]["name"])
 
 func missing_materials(inputs: Dictionary) -> Dictionary:
 	var missing = {}
@@ -244,19 +365,27 @@ func _execute_recipe_once(recipe: Dictionary, plans: Array, mode: int, available
 		available[id] = int(available.get(id, 0)) + int(recipe["output"][id])
 	return plan_index
 
-func preview_production(car_index: int) -> Dictionary:
-	var car = cars[car_index]
-	var recipe = recipe_for(car_index)
-	var plans = Data.material_plans(recipe)
+func preview_production(uid: int) -> Dictionary:
+	# Simulate the same sequence as step(), including upstream stock changes.
+	if stock("fuel") <= 0:
+		return {"count": 0, "uses": {}}
 	var simulated_stock = inventory.duplicate()
-	var mode = int(car.get("material_mode", -1))
+	simulated_stock["fuel"] -= 1
 	var result = {"count": 0, "uses": {}}
-	for _worker in range(int(car["workers"])):
-		var plan_index = _execute_recipe_once(recipe, plans, mode, simulated_stock)
-		if plan_index < 0:
+	for current_uid in production_order():
+		var current = modules[current_uid]
+		var recipe = recipe_for(current_uid)
+		var plans = Data.material_plans(recipe)
+		var mode = int(current.get("material_mode", -1))
+		for _worker in range(int(current["workers"])):
+			var plan_index = _execute_recipe_once(recipe, plans, mode, simulated_stock)
+			if plan_index < 0:
+				break
+			if current_uid == uid:
+				result["count"] += 1
+				result["uses"][plan_index] = int(result["uses"].get(plan_index, 0)) + 1
+		if current_uid == uid:
 			break
-		result["count"] += 1
-		result["uses"][plan_index] = int(result["uses"].get(plan_index, 0)) + 1
 	return result
 
 func material_usage_text(recipe: Dictionary, uses: Dictionary) -> String:
@@ -267,15 +396,14 @@ func material_usage_text(recipe: Dictionary, uses: Dictionary) -> String:
 			descriptions.append("%s ×%d" % [plans[i]["name"], uses[i]])
 	return " / ".join(descriptions)
 
-func adjust_worker(car_index: int, delta: int):
-	if phase == "ended" or car_index < 0 or car_index >= cars.size():
+func adjust_worker(uid: int, delta: int):
+	if phase == "ended" or not modules.has(uid) or modules[uid]["car_uid"] == -1:
 		return
-	var car = cars[car_index]
-	var count = int(car["workers"])
-	var cap = int(Data.CARS[car["id"]]["slots"])
-	if delta > 0 and allocated() >= crew:
-		return
-	car["workers"] = clampi(count + delta, 0, cap)
+	var module = modules[uid]
+	var count = int(module["workers"])
+	var cap = int(Data.MODULES[module["id"]]["slots"])
+	var free_workers = maxi(0, crew - allocated())
+	module["workers"] = clampi(count + mini(delta, free_workers) if delta > 0 else count + delta, 0, cap)
 
 func move_car(index: int, delta: int):
 	if phase != "station":
@@ -286,7 +414,7 @@ func move_car(index: int, delta: int):
 	var value = cars[index]
 	cars[index] = cars[other]
 	cars[other] = value
-	record("调整编组。生产始终从车头向车尾依次执行。")
+	record("调整编组。生产依次按车厢、从左到右、从上到下的模块位置结算。")
 
 func hire():
 	if phase != "station" or crew >= MAX_CREW or credits < 30:
@@ -297,13 +425,9 @@ func hire():
 
 func available_goods() -> Array:
 	var goods: Array = []
-	var planned_ids: Array = []
-	for car in cars:
-		planned_ids.append(car["id"])
-	# Forecasts may include unlocked blueprints. This is a resource-type reachability
-	# check, not a promise that the player owns enough quantities for the order.
-	for id in pending_blueprints():
-		planned_ids.append(id)
+	# An unlocked reusable blueprint may be manufactured later, even if no
+	# installed instance exists. The forecast is reachability, not a guarantee.
+	var planned_ids: Array = unlocked_blueprints.duplicate()
 	var supply = {}
 	for id in Data.RAW:
 		supply[id] = true
@@ -318,7 +442,7 @@ func available_goods() -> Array:
 	while changed:
 		changed = false
 		for car_id in planned_ids:
-			for recipe in Data.CARS[car_id]["recipes"]:
+			for recipe in Data.MODULES[car_id]["recipes"]:
 				var reachable = false
 				for material_plan in Data.material_plans(recipe):
 					var ingredients_reachable = true
@@ -449,16 +573,16 @@ func depart(index: int):
 	distance = int(route["ticks"])
 	remaining = distance
 	phase = "travel"
-	record("驶向 %s，需行驶 %d 回合。车厢从前向后结算。" % [destination["name"], distance])
+	record("驶向 %s，需行驶 %d 回合。车厢和模块按位置依次结算。" % [destination["name"], distance])
 
-func produce(car_index: int):
-	var car = cars[car_index]
-	var recipe = recipe_for(car_index)
+func produce(uid: int):
+	var module = modules[uid]
+	var recipe = recipe_for(uid)
 	var plans = Data.material_plans(recipe)
-	var mode = int(car.get("material_mode", -1))
+	var mode = int(module.get("material_mode", -1))
 	var count = 0
 	var uses = {}
-	for _worker in range(int(car["workers"])):
+	for _worker in range(int(module["workers"])):
 		var plan_index = _execute_recipe_once(recipe, plans, mode, inventory)
 		if plan_index < 0:
 			break
@@ -468,13 +592,13 @@ func produce(car_index: int):
 		var total_outputs = {}
 		for id in recipe["output"]:
 			total_outputs[id] = int(recipe["output"][id]) * count
-		car["last"] = "执行 %d 次 · 产出 %s\n用料：%s" % [count, Data.amount_text(total_outputs), material_usage_text(recipe, uses)]
-	elif int(car["workers"]) == 0:
-		car["last"] = "待机 · 未分配工人"
+		module["last"] = "执行 %d 次 · 产出 %s\n用料：%s" % [count, Data.amount_text(total_outputs), material_usage_text(recipe, uses)]
+	elif int(module["workers"]) == 0:
+		module["last"] = "待机 · 未分配工人"
 	elif mode >= 0:
-		car["last"] = "停产 · 指定方案缺料"
+		module["last"] = "停产 · 指定方案缺料"
 	else:
-		car["last"] = "停产 · 所有用料方案均不足"
+		module["last"] = "停产 · 所有用料方案均不足"
 	return count
 
 func step():
@@ -485,8 +609,8 @@ func step():
 		return
 	change_stock("fuel", -1)
 	var jobs = 0
-	for i in range(cars.size()):
-		jobs += int(produce(i))
+	for uid in production_order():
+		jobs += int(produce(uid))
 	remaining -= 1
 	record("行驶 %d/%d 回合：生产 %d 次，剩余燃料 %d。" % [distance - remaining, distance, jobs, stock("fuel")])
 	if remaining <= 0:
