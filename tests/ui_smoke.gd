@@ -1,5 +1,4 @@
 extends SceneTree
-const State = preload("res://scripts/run_state.gd")
 
 func _initialize():
 	call_deferred("run")
@@ -16,10 +15,29 @@ func run():
 	scene.action("choose_blueprint", [scene.game.draft[0]])
 	await process_frame
 	assert(scene.game.routes.size() == 3)
+	for mode in ["routes", "goal", "inventory", "station"]:
+		scene.action("left_mode", [mode])
+		await process_frame
+		assert(scene.left_mode == mode)
 	scene.resource_group_changed(1, true)
 	scene.resource_group_changed(3, false)
+	var heater = -1
+	for uid in scene.game.production_order():
+		if scene.game.role(uid) == "heater":
+			heater = uid
+			break
+	assert(heater > 0)
+	scene.select_module(heater)
+	scene.action("set_enabled", [heater, false])
+	await process_frame
+	assert(not scene.game.modules[heater]["enabled"])
+	scene.action("set_enabled", [heater, true])
+	scene.action("wait_station", [])
+	await process_frame
+	assert(scene.game.clock == 1)
 	scene.select_module(scene.game.production_order()[0])
 	scene.recipe_changed(0, scene.selected_module_uid)
+	scene.action("left_mode", ["routes"])
 	scene.action("depart", [0])
 	await process_frame
 	assert(scene.game.phase == "travel")
@@ -27,7 +45,7 @@ func run():
 	await process_frame
 	scene.action("run_to_station", [])
 	await process_frame
-	assert(scene.game.phase == "station" and scene.game.legs == 1)
+	assert(scene.game.phase == "station" and scene.game.legs == 1 and scene.left_mode == "station")
 	scene.action("end", [false, "UI smoke"])
 	await process_frame
 	assert(scene.game.phase == "ended")
