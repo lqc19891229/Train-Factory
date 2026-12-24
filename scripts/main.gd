@@ -166,7 +166,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.2  /  工业贸易远征", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.3  /  工业贸易远征", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -203,6 +203,11 @@ func recipe_changed(recipe_index: int, car_index: int):
 	game.set_recipe(car_index, recipe_index)
 	refresh()
 
+func material_mode_changed(selection: int, car_index: int):
+	# Dropdown index 0 is automatic; all following entries select an exact plan.
+	game.set_material_mode(car_index, selection - 1)
+	refresh()
+
 func refresh(reset_scroll: bool = false):
 	var old_scroll: Array = []
 	for s in scrolls:
@@ -215,7 +220,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "远征结算"
-	header_sub.text = "TRAIN FACTORY V0.2  /  %s" % phase_text
+	header_sub.text = "TRAIN FACTORY V0.3  /  %s" % phase_text
 	header_stats.text = "信用点 %dC      燃料 %d      工人 %d/%d      声望 %d/%d      航段 %d/%d" % [
 		game.credits, game.stock("fuel"), game.allocated(), game.crew, game.rep, RunState.GOAL_REP, game.legs, RunState.MAX_LEGS]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
@@ -254,7 +259,7 @@ func render_left():
 		bar.show_percentage = false
 		bar.custom_minimum_size.y = 13
 		travel.add_child(bar)
-		label(travel, "每名已分配工人尝试执行一次所选配方。生产按车厢顺序结算，可在回合间调整。", 14, MUTED)
+		label(travel, "每名已分配工人尝试执行一次所选配方；自动替代会优先用标准材料，再尝试备选方案。可在回合间调整。", 14, MUTED)
 		button(travel, "推进 1 回合", "step", [], true, true)
 		button(travel, "连续行驶至下一站", "run_to_station", [], true)
 		var order = game.destination["order"]
@@ -303,7 +308,10 @@ func render_left():
 		inventory_card.add_child(grid)
 		for id in Data.ITEMS:
 			var amount = game.stock(id)
-			label(grid, "%s  %d" % [Data.item_name(id), amount], 14, TEXT if amount > 0 else MUTED)
+			var item_color = TEXT if amount > 0 else MUTED
+			if amount > 0 and Data.ADVANCED_GOODS.has(id):
+				item_color = GOLD
+			label(grid, "%s  %d" % [Data.item_name(id), amount], 14, item_color)
 		if game.phase == "station":
 			button(left_content, "结束本次远征", "end", [false, "列车长选择撤离，本次远征结束。"], true)
 
@@ -336,14 +344,47 @@ func render_center():
 		options.disabled = game.phase == "ended"
 		options.item_selected.connect(Callable(self, "recipe_changed").bind(i))
 		box.add_child(options)
-		var selected = game.recipe_for(i)
-		var inputs = Data.amount_text(selected["input"])
-		var outputs = Data.amount_text(selected["output"])
-		label(box, "每名工人 / 回合：%s  →  %s" % [inputs, outputs], 15)
+		render_material_plans(box, i)
 		label(box, car_value["last"], 14, ACCENT if str(car_value["last"]).begins_with("执行") else MUTED)
 	var capacity = card(center_content)
 	label(capacity, "车厢编组 %d / %d" % [game.cars.size(), RunState.MAX_CARS], 16, GOLD)
 	label(capacity, "蓝图可保留，建造受材料、信用点、可用工人及车厢上限约束。", 14, MUTED)
+
+func render_material_plans(parent: Node, car_index: int):
+	var recipe = game.recipe_for(car_index)
+	var plans = Data.material_plans(recipe)
+	var car = game.cars[car_index]
+	var mode = int(car.get("material_mode", -1))
+	label(parent, "每次产出：%s" % Data.amount_text(recipe["output"]), 15, ACCENT)
+	var selector = OptionButton.new()
+	selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	selector.custom_minimum_size.y = 34
+	selector.add_item("自动替代 · 标准优先")
+	for material_plan in plans:
+		selector.add_item("指定：" + str(material_plan["name"]))
+	selector.select(clampi(mode + 1, 0, plans.size()))
+	selector.disabled = game.phase == "ended"
+	selector.item_selected.connect(Callable(self, "material_mode_changed").bind(car_index))
+	parent.add_child(selector)
+	for plan_index in range(plans.size()):
+		var material_plan = plans[plan_index]
+		var missing = game.missing_materials(material_plan["input"])
+		var prefix = "标准" if plan_index == 0 else "替代 " + str(plan_index)
+		if mode == plan_index:
+			prefix += " · 已指定"
+		var detail = "%s · %s：%s" % [prefix, material_plan["name"], Data.amount_text(material_plan["input"])]
+		if missing.is_empty():
+			detail += "  [可用]"
+		else:
+			detail += "\n    缺少 " + Data.amount_text(missing)
+		label(parent, detail, 13, ACCENT if missing.is_empty() else BAD)
+	var preview = game.preview_production(car_index)
+	var count = int(preview["count"])
+	var workers = int(car["workers"])
+	var forecast = "当前库存预计 %d / %d 次" % [count, workers]
+	if count > 0:
+		forecast += " · " + game.material_usage_text(recipe, preview["uses"])
+	label(parent, forecast + "\n（独立估算，未计前车的消耗和产出）", 13, MUTED if count == workers or workers == 0 else GOLD)
 
 func render_construction():
 	var pending = game.pending_blueprints()
@@ -405,7 +446,13 @@ func render_right():
 			label(draft_card, spec["name"] + " · " + spec["tag"], 17, spec["color"])
 			label(draft_card, "建造费用：" + Data.build_cost_text(id), 14, GOLD)
 			for recipe in spec["recipes"]:
-				label(draft_card, "%s  %s：%s → %s" % ["★".repeat(recipe["grade"]), recipe["name"], Data.amount_text(recipe["input"]), Data.amount_text(recipe["output"])], 13)
+				var plans = Data.material_plans(recipe)
+				label(draft_card, "%s  %s → %s" % ["★".repeat(recipe["grade"]), recipe["name"], Data.amount_text(recipe["output"])], 14)
+				var plan_summaries: Array[String] = []
+				for plan_index in range(plans.size()):
+					var material_plan = plans[plan_index]
+					plan_summaries.append("%s：%s" % ["标准" if plan_index == 0 else "替代", Data.amount_text(material_plan["input"])])
+				label(draft_card, " / ".join(plan_summaries), 12, MUTED)
 			button(draft_card, "解锁蓝图", "choose_blueprint", [id], true, true)
 	else:
 		var order = game.station["order"]
@@ -437,7 +484,7 @@ func render_right():
 		var row = hbox(market, 4)
 		var name_cell = vbox(row, 0)
 		name_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		label(name_cell, "%s" % Data.item_name(id), 14)
+		label(name_cell, "%s" % Data.item_name(id), 14, GOLD if Data.ADVANCED_GOODS.has(id) else TEXT)
 		label(name_cell, "持有 %d · 可购 %d" % [own, offer_stock], 12, MUTED)
 		var buy_c = game.buy_price(id)
 		var sale = game.sell_price(id)
