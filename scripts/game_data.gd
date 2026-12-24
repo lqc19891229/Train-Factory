@@ -22,9 +22,9 @@ const RAW = ["scrap", "ewaste", "cell", "fungus"]
 const BASIC_GOODS = ["parts", "board", "food", "med"]
 const ADVANCED_GOODS = ["drive", "neural"]
 const GOODS = ["parts", "board", "food", "med", "drive", "neural"]
-const CARS = {
+const MODULES = {
 	"recycler": {
-		"name": "拆解车", "tag": "回收", "color": Color("#b88a4c"), "slots": 2,
+		"name": "拆解模块", "size": Vector2i(2, 2), "tag": "回收", "color": Color("#b88a4c"), "slots": 2,
 		"desc": "从沿途废品中提取基础工业材料。",
 		"recipes": [
 			{"name": "机械拆解", "grade": 3, "input": {"scrap": 2}, "output": {"metal": 2}, "alternatives": [
@@ -44,7 +44,7 @@ const CARS = {
 		],
 	},
 	"mechanic": {
-		"name": "机械工坊", "tag": "制造", "color": Color("#df9858"), "slots": 2,
+		"name": "机械加工模块", "size": Vector2i(2, 1), "tag": "制造", "color": Color("#df9858"), "slots": 2,
 		"desc": "加工机械零件、合金与动力模块。",
 		"recipes": [
 			{"name": "精密加工", "grade": 3, "input": {"metal": 1}, "output": {"parts": 1}, "alternatives": [
@@ -65,7 +65,7 @@ const CARS = {
 		],
 	},
 	"electronics": {
-		"name": "电子工坊", "tag": "微电子", "color": Color("#58bdb9"), "slots": 2,
+		"name": "电子加工模块", "size": Vector2i(2, 1), "tag": "微电子", "color": Color("#58bdb9"), "slots": 2,
 		"desc": "制造电路板、传感器与神经接口。",
 		"recipes": [
 			{"name": "电路板制造", "grade": 3, "input": {"electro": 1}, "output": {"board": 1}, "alternatives": [
@@ -86,7 +86,7 @@ const CARS = {
 		],
 	},
 	"chemical": {
-		"name": "化工车", "tag": "化学", "color": Color("#a68be4"), "slots": 2,
+		"name": "化工模块", "size": Vector2i(2, 2), "tag": "化学", "color": Color("#a68be4"), "slots": 2,
 		"desc": "提取化学材料、制药、合成燃料及复合材料。",
 		"recipes": [
 			{"name": "电解提取", "grade": 3, "input": {"cell": 1}, "output": {"chem": 2}, "alternatives": [
@@ -105,7 +105,7 @@ const CARS = {
 		],
 	},
 	"bio": {
-		"name": "生物培育车", "tag": "生物", "color": Color("#83bc7e"), "slots": 2,
+		"name": "生物培育模块", "size": Vector2i(2, 2), "tag": "生物", "color": Color("#83bc7e"), "slots": 2,
 		"desc": "培育菌丝、合成食品、制药和生物传感器。",
 		"recipes": [
 			{"name": "蛋白培育", "grade": 3, "input": {"fungus": 1}, "output": {"food": 2}, "alternatives": [
@@ -123,7 +123,7 @@ const CARS = {
 		],
 	},
 	"refinery": {
-		"name": "能源精炼车", "tag": "能源", "color": Color("#e3c76e"), "slots": 2,
+		"name": "能源精炼模块", "size": Vector2i(2, 3), "tag": "能源", "color": Color("#e3c76e"), "slots": 2,
 		"desc": "再生能源、冶炼合金和装配动力模块。",
 		"recipes": [
 			{"name": "电池再生", "grade": 3, "input": {"cell": 1}, "output": {"fuel": 2}, "alternatives": [
@@ -144,7 +144,7 @@ const CARS = {
 		],
 	},
 	"medical": {
-		"name": "医疗工坊", "tag": "医疗", "color": Color("#e07991"), "slots": 2,
+		"name": "医疗模块", "size": Vector2i(1, 2), "tag": "医疗", "color": Color("#e07991"), "slots": 2,
 		"desc": "生产药品、营养剂并校准神经接口。",
 		"recipes": [
 			{"name": "精制药品", "grade": 3, "input": {"chem": 1}, "output": {"med": 1}, "alternatives": [
@@ -162,14 +162,21 @@ const CARS = {
 		],
 	},
 }
-# Blueprint ownership and construction are separate. Costs are per carriage.
-const BUILD_COSTS = {
+# Blueprint ownership and construction are separate. Costs are per module.
+const MODULE_COSTS = {
+	"recycler": {"credits": 8, "materials": {"metal": 2}},
 	"mechanic": {"credits": 12, "materials": {"metal": 3, "electro": 1}},
 	"electronics": {"credits": 14, "materials": {"metal": 2, "electro": 2}},
 	"chemical": {"credits": 18, "materials": {"metal": 3, "chem": 2, "parts": 1}},
 	"bio": {"credits": 10, "materials": {"metal": 2, "chem": 1}},
 	"refinery": {"credits": 20, "materials": {"metal": 3, "electro": 1, "board": 1}},
 	"medical": {"credits": 15, "materials": {"metal": 2, "chem": 2}},
+}
+# Hulls provide space only; they never have recipes or workers.
+const CARRIAGES = {
+	"light": {"name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 10, "materials": {"metal": 2}},
+	"standard": {"name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 16, "materials": {"metal": 3, "electro": 1}},
+	"heavy": {"name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 24, "materials": {"metal": 5, "electro": 1, "parts": 1}},
 }
 const STATIONS = [
 	{"name": "红锈拆车场", "kind": "拆解聚落", "raw": ["scrap", "ewaste", "cell"], "desc": "露天堆放着报废的运输机械。"},
@@ -193,11 +200,17 @@ static func amount_text(parts: Dictionary) -> String:
 		text.append("%s ×%d" % [item_name(id), int(parts[id])])
 	return " + ".join(text)
 
-static func build_cost_text(id: String) -> String:
-	if not BUILD_COSTS.has(id):
-		return "初始编组"
-	var cost = BUILD_COSTS[id]
+static func module_cost_text(id: String) -> String:
+	if not MODULE_COSTS.has(id):
+		return "无建造配方"
+	var cost = MODULE_COSTS[id]
 	return "%dC + %s" % [cost["credits"], amount_text(cost["materials"])]
+
+static func cost_text(cost: Dictionary) -> String:
+	return "%dC + %s" % [cost["credits"], amount_text(cost["materials"])]
+
+static func size_text(dim: Vector2i) -> String:
+	return "%d×%d" % [dim.x, dim.y]
 
 # Recipe output is unchanged across material plans. The default plan is tried
 # first in auto mode; alternatives are tried in their declared order.

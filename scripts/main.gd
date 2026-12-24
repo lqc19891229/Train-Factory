@@ -2,6 +2,7 @@ extends Control
 const Data = preload("res://scripts/game_data.gd")
 const RunState = preload("res://scripts/run_state.gd")
 const TrainView = preload("res://scripts/train_view.gd")
+const CarriageGrid = preload("res://scripts/carriage_grid.gd")
 const BG = Color("#101920")
 const PANEL = Color("#1a252e")
 const CARD = Color("#222f38")
@@ -22,6 +23,11 @@ var center_content: VBoxContainer
 var right_content: VBoxContainer
 var footer: Label
 var scrolls: Array[ScrollContainer] = []
+var selected_car_uid: int = -1
+var selected_module_uid: int = -1
+var center_mode = "module"
+var module_build_id = "recycler"
+var carriage_build_id = "standard"
 
 func _ready():
 	build_theme()
@@ -166,7 +172,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.3  /  工业贸易远征", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.4  /  工业贸易远征", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -177,9 +183,9 @@ func build_ui():
 	root.add_child(train)
 	var body = hbox(root, 10)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_content = create_column(body, "01  站点 / 路线", 310.0, 1.0)
-	center_content = create_column(body, "02  列车 / 生产", 460.0, 1.55)
-	right_content = create_column(body, "03  市场 / 蓝图", 335.0, 1.12)
+	left_content = create_column(body, "01  站点 / 路线", 290.0, 1.0)
+	center_content = create_column(body, "02  车厢 / 模块", 510.0, 1.75)
+	right_content = create_column(body, "03  市场 / 蓝图", 315.0, 1.12)
 	var log_panel = PanelContainer.new()
 	log_panel.add_theme_stylebox_override("panel", box_style(Color("#151e25"), STROKE, 6, 7))
 	log_panel.custom_minimum_size.y = 72
@@ -196,19 +202,113 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
-	game.callv(method, args)
-	refresh(before != game.phase or method in ["start", "fulfill", "choose_blueprint", "build_car"])
+	if method == "select_car":
+		select_car(int(args[0]))
+		return
+	if method == "select_module":
+		select_module(int(args[0]))
+		return
+	if method == "center_mode":
+		center_mode = str(args[0])
+		refresh()
+		return
+	if method == "deselect_module":
+		selected_module_uid = -1
+		refresh()
+		return
+	var result = game.callv(method, args)
+	if method == "start":
+		selected_car_uid = -1
+		selected_module_uid = -1
+		center_mode = "module"
+		module_build_id = "recycler"
+		carriage_build_id = "standard"
+	elif method == "choose_blueprint":
+		module_build_id = str(args[0])
+		center_mode = "build"
+	elif method == "build_module" and int(result) > 0:
+		selected_module_uid = int(result)
+		center_mode = "module"
+	elif method == "build_car" and int(result) > 0:
+		selected_car_uid = int(result)
+		if game.modules.has(selected_module_uid) and game.modules[selected_module_uid]["car_uid"] != -1:
+			selected_module_uid = -1
+		center_mode = "module"
+	refresh(before != game.phase or method in ["start", "fulfill", "choose_blueprint", "build_module", "build_car", "uninstall_module"])
 
-func recipe_changed(recipe_index: int, car_index: int):
-	game.set_recipe(car_index, recipe_index)
+func select_car(uid: int):
+	if game.car_index(uid) < 0:
+		return
+	selected_car_uid = uid
+	if game.modules.has(selected_module_uid) and game.modules[selected_module_uid]["car_uid"] not in [-1, uid]:
+		selected_module_uid = -1
+	if selected_module_uid == -1:
+		var installed = game.modules_in_car(uid)
+		if not installed.is_empty():
+			selected_module_uid = int(installed[0]["uid"])
 	refresh()
 
-func material_mode_changed(selection: int, car_index: int):
-	# Dropdown index 0 is automatic; all following entries select an exact plan.
-	game.set_material_mode(car_index, selection - 1)
+func select_module(uid: int):
+	if not game.modules.has(uid):
+		return
+	selected_module_uid = uid
+	var car_uid = int(game.modules[uid]["car_uid"])
+	if car_uid != -1:
+		selected_car_uid = car_uid
+	center_mode = "module"
 	refresh()
+
+func place_selected(uid: int, car_uid: int, pos: Vector2i):
+	if game.place_module(uid, car_uid, pos):
+		selected_module_uid = uid
+		selected_car_uid = car_uid
+		center_mode = "module"
+	refresh()
+
+func recipe_changed(recipe_index: int, uid: int):
+	game.set_recipe(uid, recipe_index)
+	refresh()
+
+func material_mode_changed(selection: int, uid: int):
+	game.set_material_mode(uid, selection - 1)
+	refresh()
+
+func car_changed(index: int):
+	if index >= 0 and index < game.cars.size():
+		select_car(game.cars[index]["uid"])
+
+func build_choice_changed(index: int, ids: Array, kind: String):
+	if index < 0 or index >= ids.size():
+		return
+	if kind == "module":
+		module_build_id = str(ids[index])
+	else:
+		carriage_build_id = str(ids[index])
+	refresh()
+
+func stored_drag(_at_position: Vector2, uid: int, source: Control) -> Variant:
+	if game.phase != "station" or not game.modules.has(uid) or game.modules[uid]["car_uid"] != -1:
+		return null
+	var preview = Label.new()
+	preview.text = Data.MODULES[game.modules[uid]["id"]]["name"] + " #" + str(uid)
+	preview.modulate = Color("#ffe1a3")
+	source.set_drag_preview(preview)
+	return {"module_uid": uid, "offset": Vector2i.ZERO}
+
+func reject_storage_drop(_at_position: Vector2, _data: Variant) -> bool:
+	return false
+
+func ignore_storage_drop(_at_position: Vector2, _data: Variant):
+	pass
 
 func refresh(reset_scroll: bool = false):
+	if game.car_index(selected_car_uid) < 0 and not game.cars.is_empty():
+		selected_car_uid = game.cars[0]["uid"]
+		var installed = game.modules_in_car(selected_car_uid)
+		if not installed.is_empty():
+			selected_module_uid = int(installed[0]["uid"])
+	if not game.modules.has(selected_module_uid):
+		selected_module_uid = -1
 	var old_scroll: Array = []
 	for s in scrolls:
 		old_scroll.append(0 if reset_scroll else s.scroll_vertical)
@@ -220,7 +320,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "远征结算"
-	header_sub.text = "TRAIN FACTORY V0.3  /  %s" % phase_text
+	header_sub.text = "TRAIN FACTORY V0.4  /  %s" % phase_text
 	header_stats.text = "信用点 %dC      燃料 %d      工人 %d/%d      声望 %d/%d      航段 %d/%d" % [
 		game.credits, game.stock("fuel"), game.allocated(), game.crew, game.rep, RunState.GOAL_REP, game.legs, RunState.MAX_LEGS]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
@@ -276,13 +376,13 @@ func render_left():
 			button(row, "采集", "collect", [id], game.gather_left > 0 and int(game.station["deposits"][id]) > 0)
 		section(left_content, "前方路线")
 		if game.initial_draft:
-			label(left_content, "先在右侧选择初始车厢蓝图。", 14, GOLD)
+			label(left_content, "先在右侧选择初始模块蓝图。", 14, GOLD)
 		elif not game.draft.is_empty():
 			label(left_content, "订单奖励已获得，请先选择新蓝图再出发。", 14, GOLD)
 		elif game.routes.is_empty():
 			label(left_content, "旅程已到最后一站。请完成订单或结束远征。", 14, GOLD)
-		if game.cars.size() == 1 and not game.pending_blueprints().is_empty():
-			label(left_content, "建议先在中栏建造首节生产车厢。起始建材已补给。", 14, GOLD)
+		if game.production_order().size() <= 1 and not game.initial_draft:
+			label(left_content, "建议在中栏制造新模块，放入空格后再出发。", 14, GOLD)
 		for i in range(game.routes.size()):
 			var route = game.routes[i]
 			var target = route["station"]
@@ -317,44 +417,125 @@ func render_left():
 
 func render_center():
 	var crew_card = card(center_content)
-	var topline = hbox(crew_card)
-	label(topline, "工人：%d 已分配 / %d" % [game.allocated(), game.crew], 18)
-	button(topline, "招募 +1 · 30C", "hire", [], game.phase == "station" and game.credits >= 30 and game.crew < RunState.MAX_CREW)
-	label(crew_card, "车厢从前向后生产；上一节当回合产出的材料可以被下一节使用。", 14, MUTED)
-	render_construction()
+	var top = hbox(crew_card)
+	label(top, "工人：%d / %d  ·  车厢 %d / %d" % [game.allocated(), game.crew, game.cars.size(), RunState.MAX_CARS], 16)
+	button(top, "招募 +1 · 30C", "hire", [], game.phase == "station" and game.credits >= 30 and game.crew < RunState.MAX_CREW)
+	if game.cars.is_empty():
+		return
+	var car = game.car_for(selected_car_uid)
+	if car.is_empty():
+		return
+	var spec = Data.CARRIAGES[car["id"]]
+	var box = card(center_content, spec["color"])
+	var title_row = hbox(box, 5)
+	var selector = OptionButton.new()
+	selector.fit_to_longest_item = false
+	selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for i in range(game.cars.size()):
-		var car_value = game.cars[i]
-		var spec = Data.CARS[car_value["id"]]
-		var box = card(center_content, spec["color"])
-		var title_row = hbox(box, 6)
-		label(title_row, "%02d  %s" % [i + 1, spec["name"]], 19, spec["color"])
-		button(title_row, "↑", "move_car", [i, -1], game.phase == "station" and i > 0)
-		button(title_row, "↓", "move_car", [i, 1], game.phase == "station" and i < game.cars.size() - 1)
-		label(box, spec["desc"], 14, MUTED)
-		var workers = hbox(box)
-		label(workers, "工人 %d / %d" % [car_value["workers"], spec["slots"]], 15)
-		button(workers, "−", "adjust_worker", [i, -1], game.phase != "ended" and int(car_value["workers"]) > 0)
-		button(workers, "+", "adjust_worker", [i, 1], game.phase != "ended" and int(car_value["workers"]) < int(spec["slots"]) and game.allocated() < game.crew)
-		var options = OptionButton.new()
-		options.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		options.custom_minimum_size.y = 35
-		for recipe in spec["recipes"]:
-			options.add_item("%s  %s  →  %s" % [recipe["name"], "★".repeat(recipe["grade"]), Data.amount_text(recipe["output"])])
-		options.select(int(car_value["recipe"]))
-		options.disabled = game.phase == "ended"
-		options.item_selected.connect(Callable(self, "recipe_changed").bind(i))
-		box.add_child(options)
-		render_material_plans(box, i)
-		label(box, car_value["last"], 14, ACCENT if str(car_value["last"]).begins_with("执行") else MUTED)
-	var capacity = card(center_content)
-	label(capacity, "车厢编组 %d / %d" % [game.cars.size(), RunState.MAX_CARS], 16, GOLD)
-	label(capacity, "蓝图可保留，建造受材料、信用点、可用工人及车厢上限约束。", 14, MUTED)
+		var vehicle = game.cars[i]
+		selector.add_item("%02d  %s · %d 模块" % [i + 1, Data.CARRIAGES[vehicle["id"]]["name"], game.modules_in_car(vehicle["uid"]).size()])
+	selector.select(game.car_index(selected_car_uid))
+	selector.item_selected.connect(Callable(self, "car_changed"))
+	title_row.add_child(selector)
+	var index = game.car_index(selected_car_uid)
+	button(title_row, "前移", "move_car", [index, -1], game.phase == "station" and index > 0)
+	button(title_row, "后移", "move_car", [index, 1], game.phase == "station" and index < game.cars.size() - 1)
+	var dim: Vector2i = spec["size"]
+	label(box, "俯视布局 · %s 格   |   已占用 %d / %d" % [Data.size_text(dim), game.occupied_cells(selected_car_uid), dim.x * dim.y], 14, MUTED)
+	var grid = CarriageGrid.new()
+	grid.setup(game, selected_car_uid, selected_module_uid, selected_font)
+	grid.module_selected.connect(Callable(self, "select_module"), CONNECT_DEFERRED)
+	grid.placement_requested.connect(Callable(self, "place_selected"), CONNECT_DEFERRED)
+	box.add_child(grid)
+	var help = "点击模块查看详情；拖动或点空格移动。模块库设备可拖入或选中后点空格。"
+	if game.phase != "station":
+		help = "行驶中仅可查看模块、调整配方与工人。停站后才可改装。"
+	elif game.modules.has(selected_module_uid) and game.modules[selected_module_uid]["car_uid"] == -1:
+		help = "待安装：绿色预览表示可放置，红色表示冲突或越界。点击空格安装。"
+	label(box, help, 13, GOLD if game.modules.has(selected_module_uid) and game.modules[selected_module_uid]["car_uid"] == -1 else MUTED)
+	var tabs = hbox(center_content, 5)
+	for tab in [["module", "模块详情"], ["build", "制造模块"], ["car", "新增车厢"]]:
+		var b = button(tabs, tab[1], "center_mode", [tab[0]], true, center_mode == tab[0])
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if center_mode == "build":
+		render_module_construction()
+	elif center_mode == "car":
+		render_car_construction()
+	else:
+		render_module_details()
+	render_storage()
+	# Compact production order across the whole train, including other carriages.
+	var queue = card(center_content)
+	label(queue, "生产执行顺序", 16, ACCENT)
+	label(queue, "先车头至车尾，再车厢内从左向右；同列从上向下。产物立即进入共享库存。", 13, MUTED)
+	var order = game.production_order()
+	if order.is_empty():
+		label(queue, "尚无已安装模块。", 14, GOLD)
+	for n in range(order.size()):
+		var uid = order[n]
+		var module = game.modules[uid]
+		var module_spec = Data.MODULES[module["id"]]
+		var line = hbox(queue, 4)
+		label(line, "%d. %02d车 · %s #%d" % [n + 1, game.car_index(module["car_uid"]) + 1, module_spec["tag"], uid], 13, module_spec["color"])
+		label(line, "%s · %d人" % [game.recipe_for(uid)["name"], module["workers"]], 13, MUTED)
+		button(line, "查看", "select_module", [uid], true, uid == selected_module_uid)
 
-func render_material_plans(parent: Node, car_index: int):
-	var recipe = game.recipe_for(car_index)
+func render_module_details():
+	if not game.modules.has(selected_module_uid):
+		var empty = card(center_content)
+		label(empty, "选择车厢内的模块或从模块库安装设备。", 15, MUTED)
+		return
+	var uid = selected_module_uid
+	var module = game.modules[uid]
+	var spec = Data.MODULES[module["id"]]
+	var box = card(center_content, spec["color"])
+	label(box, "%s #%d  ·  %s 格" % [spec["name"], uid, Data.size_text(game.module_size(uid, module["rotated"]))], 18, spec["color"])
+	label(box, spec["desc"], 14, MUTED)
+	var controls = hbox(box, 5)
+	button(controls, "旋转 90°", "rotate_module", [uid], game.can_rotate(uid))
+	if module["car_uid"] != -1:
+		button(controls, "拆卸至模块库", "uninstall_module", [uid], game.phase == "station")
+		button(controls, "取消选择", "deselect_module")
+	else:
+		button(controls, "取消选择", "deselect_module")
+		label(box, "待安装 · 选择任意车厢后点击空格，或从模块库拖入。拆卸不会销毁设备。", 14, GOLD)
+		return
+	if game.phase == "station" and not game.can_rotate(uid):
+		label(box, "当前位置空间不足，先移动模块再旋转。", 13, GOLD)
+	var workers = hbox(box)
+	label(workers, "工人 %d / %d" % [module["workers"], spec["slots"]], 15)
+	button(workers, "−", "adjust_worker", [uid, -1], game.phase != "ended" and int(module["workers"]) > 0)
+	button(workers, "+", "adjust_worker", [uid, 1], game.phase != "ended" and int(module["workers"]) < int(spec["slots"]) and game.allocated() < game.crew)
+	var options = OptionButton.new()
+	options.fit_to_longest_item = false
+	options.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	options.custom_minimum_size.y = 35
+	for recipe in spec["recipes"]:
+		options.add_item("%s  %s  →  %s" % [recipe["name"], "★".repeat(recipe["grade"]), Data.amount_text(recipe["output"])])
+	options.select(int(module["recipe"]))
+	options.disabled = game.phase == "ended"
+	options.item_selected.connect(Callable(self, "recipe_changed").bind(uid))
+	box.add_child(options)
+	render_material_plans(box, uid)
+	label(box, module["last"], 14, ACCENT if str(module["last"]).begins_with("执行") else MUTED)
+
+func render_storage():
+	var stored = game.stored_modules()
+	if stored.is_empty():
+		return
+	var storage = card(center_content, GOLD)
+	label(storage, "模块库 · %d 台未安装" % stored.size(), 16, GOLD)
+	label(storage, "点击选择，或拖入上方车厢；未安装模块不参与生产、不占用工人。", 13, MUTED)
+	for module in stored:
+		var uid = int(module["uid"])
+		var b = button(storage, "%s #%d  ·  %s 格" % [Data.MODULES[module["id"]]["name"], uid, Data.size_text(game.module_size(uid, module["rotated"]))], "select_module", [uid], true, selected_module_uid == uid)
+		b.set_drag_forwarding(Callable(self, "stored_drag").bind(uid, b), Callable(self, "reject_storage_drop"), Callable(self, "ignore_storage_drop"))
+
+func render_material_plans(parent: Node, uid: int):
+	var recipe = game.recipe_for(uid)
 	var plans = Data.material_plans(recipe)
-	var car = game.cars[car_index]
-	var mode = int(car.get("material_mode", -1))
+	var module = game.modules[uid]
+	var mode = int(module.get("material_mode", -1))
 	label(parent, "每次产出：%s" % Data.amount_text(recipe["output"]), 15, ACCENT)
 	var selector = OptionButton.new()
 	selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -364,7 +545,7 @@ func render_material_plans(parent: Node, car_index: int):
 		selector.add_item("指定：" + str(material_plan["name"]))
 	selector.select(clampi(mode + 1, 0, plans.size()))
 	selector.disabled = game.phase == "ended"
-	selector.item_selected.connect(Callable(self, "material_mode_changed").bind(car_index))
+	selector.item_selected.connect(Callable(self, "material_mode_changed").bind(uid))
 	parent.add_child(selector)
 	for plan_index in range(plans.size()):
 		var material_plan = plans[plan_index]
@@ -374,49 +555,74 @@ func render_material_plans(parent: Node, car_index: int):
 			prefix += " · 已指定"
 		var detail = "%s · %s：%s" % [prefix, material_plan["name"], Data.amount_text(material_plan["input"])]
 		if missing.is_empty():
-			detail += "  [可用]"
+			detail += "  [当前可用]"
 		else:
-			detail += "\n    缺少 " + Data.amount_text(missing)
+			detail += "\n    当前缺少 " + Data.amount_text(missing)
 		label(parent, detail, 13, ACCENT if missing.is_empty() else BAD)
-	var preview = game.preview_production(car_index)
+	var preview = game.preview_production(uid)
 	var count = int(preview["count"])
-	var workers = int(car["workers"])
-	var forecast = "当前库存预计 %d / %d 次" % [count, workers]
+	var workers = int(module["workers"])
+	var forecast = "下回合预计执行 %d / %d 次" % [count, workers]
 	if count > 0:
 		forecast += " · " + game.material_usage_text(recipe, preview["uses"])
-	label(parent, forecast + "\n（独立估算，未计前车的消耗和产出）", 13, MUTED if count == workers or workers == 0 else GOLD)
+	label(parent, forecast + "\n（按完整生产顺序模拟，含上游消耗与产出）", 13, MUTED if count == workers or workers == 0 else GOLD)
 
-func render_construction():
-	var pending = game.pending_blueprints()
-	if pending.is_empty():
+func render_cost(parent: Node, cost: Dictionary):
+	var funds_ok = game.credits >= int(cost["credits"])
+	label(parent, "信用点 %d / %dC" % [game.credits, cost["credits"]], 14, ACCENT if funds_ok else BAD)
+	for item_id in cost["materials"]:
+		var wanted = int(cost["materials"][item_id])
+		var owned = game.stock(item_id)
+		var row = hbox(parent)
+		label(row, "%s  %d / %d" % [Data.item_name(item_id), owned, wanted], 14, ACCENT if owned >= wanted else BAD)
+		if owned < wanted and game.phase == "station":
+			var price = game.buy_price(item_id)
+			var qty = mini(wanted - owned, int(game.station["market"].get(item_id, 0)))
+			var afford = mini(qty, int(game.credits / price))
+			if afford > 0:
+				button(row, "补购%d · %dC" % [afford, afford * price], "buy", [item_id, afford])
+
+func render_module_construction():
+	var panel = card(center_content, GOLD)
+	label(panel, "已解锁模块 · 可重复制造", 17, GOLD)
+	var ids = game.unlocked_blueprints
+	if ids.is_empty():
+		label(panel, "在右栏解锁新的模块蓝图。", 14, MUTED)
 		return
-	section(center_content, "已解锁 · 待建造")
-	for id in pending:
-		var spec = Data.CARS[id]
-		var cost = Data.BUILD_COSTS[id]
-		var project_card = card(center_content, spec["color"])
-		label(project_card, spec["name"] + " · 建造方案", 18, spec["color"])
-		label(project_card, "岗位 %d  |  %s" % [spec["slots"], spec["desc"]], 14, MUTED)
-		var funds_ok = game.credits >= int(cost["credits"])
-		label(project_card, "信用点 %d / %dC" % [game.credits, cost["credits"]], 14, ACCENT if funds_ok else BAD)
-		for item_id in cost["materials"]:
-			var wanted = int(cost["materials"][item_id])
-			var owned = game.stock(item_id)
-			var material_row = hbox(project_card)
-			label(material_row, "%s  %d / %d" % [Data.item_name(item_id), owned, wanted], 14, ACCENT if owned >= wanted else BAD)
-			if owned < wanted and game.phase == "station":
-				var missing = wanted - owned
-				var price = game.buy_price(item_id)
-				var available = int(game.station["market"].get(item_id, 0))
-				var qty = mini(missing, available)
-				var afford = mini(qty, int(game.credits / price))
-				if afford > 0:
-					button(material_row, "补购%d · %dC" % [afford, afford * price], "buy", [item_id, afford])
-		if game.phase == "travel":
-			label(project_card, "蓝图已保留。抵达下一站后可施工。", 14, GOLD)
-		elif game.phase == "station" and not game.build_shortfall(id).is_empty():
-			label(project_card, "红色项目为缺少的建造物资。可以购买或在旅途中生产后再建。", 13, MUTED)
-		button(project_card, "建造并加入列车", "build_car", [id], game.can_build(id), true)
+	if not ids.has(module_build_id):
+		module_build_id = str(ids[0])
+	var picker = OptionButton.new()
+	picker.fit_to_longest_item = false
+	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for id in ids:
+		picker.add_item("%s · %s 格" % [Data.MODULES[id]["name"], Data.size_text(Data.MODULES[id]["size"])])
+	picker.select(ids.find(module_build_id))
+	picker.item_selected.connect(Callable(self, "build_choice_changed").bind(ids, "module"))
+	panel.add_child(picker)
+	var spec = Data.MODULES[module_build_id]
+	label(panel, spec["desc"] + "  工位 %d" % spec["slots"], 14, MUTED)
+	render_cost(panel, Data.MODULE_COSTS[module_build_id])
+	button(panel, "制造 → 模块库", "build_module", [module_build_id], game.can_build_module(module_build_id), true)
+	label(panel, "建造后不会自动占用车厢格子；安装时不再支付材料。", 13, MUTED)
+
+func render_car_construction():
+	var panel = card(center_content)
+	label(panel, "建造空车厢", 17, ACCENT)
+	var ids = Data.CARRIAGES.keys()
+	var picker = OptionButton.new()
+	picker.fit_to_longest_item = false
+	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for id in ids:
+		var spec = Data.CARRIAGES[id]
+		picker.add_item("%s · %s 格" % [spec["name"], Data.size_text(spec["size"])])
+	picker.select(ids.find(carriage_build_id))
+	picker.item_selected.connect(Callable(self, "build_choice_changed").bind(ids, "car"))
+	panel.add_child(picker)
+	render_cost(panel, Data.CARRIAGES[carriage_build_id])
+	button(panel, "建造并加入编组", "build_car", [carriage_build_id], game.can_build_car(carriage_build_id), true)
+	label(panel, "空车厢仅提供安装空间；建成后切换至新车厢，放入已有或新制造的模块。", 13, MUTED)
+	if game.cars.size() >= RunState.MAX_CARS:
+		label(panel, "已达到编组上限。", 14, BAD)
 
 func render_right():
 	if game.phase == "travel":
@@ -439,12 +645,12 @@ func render_right():
 		return
 	if not game.draft.is_empty():
 		section(right_content, "蓝图三选一")
-		label(right_content, "选择后解锁建造权限；可在中栏查看材料、补购并施工，也可以保留到以后。", 14, MUTED)
+		label(right_content, "选择后永久解锁该局的模块制造权限，可重复制造；所有配方随模块解锁。", 14, MUTED)
 		for id in game.draft:
-			var spec = Data.CARS[id]
+			var spec = Data.MODULES[id]
 			var draft_card = card(right_content, spec["color"])
 			label(draft_card, spec["name"] + " · " + spec["tag"], 17, spec["color"])
-			label(draft_card, "建造费用：" + Data.build_cost_text(id), 14, GOLD)
+			label(draft_card, "%s 格 · 建造费用：%s" % [Data.size_text(spec["size"]), Data.module_cost_text(id)], 14, GOLD)
 			for recipe in spec["recipes"]:
 				var plans = Data.material_plans(recipe)
 				label(draft_card, "%s  %s → %s" % ["★".repeat(recipe["grade"]), recipe["name"], Data.amount_text(recipe["output"])], 14)
