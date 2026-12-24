@@ -1,44 +1,13 @@
 extends SceneTree
 const Data = preload("res://scripts/game_data.gd")
 const State = preload("res://scripts/run_state.gd")
+const Weather = preload("res://scripts/weather.gd")
 var failures = 0
 
 func check(ok: bool, message: String):
 	if not ok:
 		failures += 1
 		push_error(message)
-
-func totals(inputs: Dictionary) -> Dictionary:
-	var result = {}
-	for id in inputs:
-		check(Data.ITEMS.has(id), "unknown resource: " + id)
-		if not Data.ITEMS.has(id):
-			continue
-		for e in Data.ITEMS[id]["composition"]:
-			result[e] = int(result.get(e, 0)) + int(inputs[id]) * int(Data.ITEMS[id]["composition"][e])
-	return result
-
-func catalog_test():
-	check(Data.RAW.size() == 10 and Data.ELEMENTS.size() == 8 and Data.MATERIALS.size() == 12 and Data.GOODS.size() == 10, "40 resources")
-	check(Data.ITEMS.size() == 41, "40 materials + operational energy")
-	check(Data.MODULES.size() == 8, "eight modules")
-	for e in Data.ELEMENTS:
-		var sources = 0
-		for id in Data.RAW:
-			if Data.ITEMS[id]["composition"].has(e):
-				sources += 1
-		check(sources >= 2, "multiple sources for " + e)
-	for module in Data.MODULES:
-		for recipe in Data.MODULES[module]["recipes"]:
-			check(int(recipe["energy"]) > 0, "recipe energy must be positive")
-			for plan in Data.material_plans(recipe):
-				var input = totals(plan["input"])
-				var output = totals(recipe["output"])
-				if module == "recovery":
-					for e in output:
-						check(int(output[e]) <= int(input.get(e, 0)) / 2, "lossy recycling")
-				else:
-					check(input == output, "conservation: " + recipe["name"])
 
 func new_game(seed_value: int):
 	var game = State.new()
@@ -66,147 +35,185 @@ func select_output(game, module: String, output: String):
 	if uid > 0 and index >= 0:
 		game.set_recipe(uid, index)
 
+func catalog_test():
+	check(Data.INDUSTRIES.size() == 5 and Data.ITEMS.size() == 26, "25 goods + electricity")
+	var all = {}
+	for group in Data.INDUSTRIES:
+		check(Data.INDUSTRIES[group].size() == 5, "five materials in " + group)
+		for id in Data.INDUSTRIES[group]:
+			check(not all.has(id) and Data.ITEMS.has(id), "unique item")
+			all[id] = true
+	check(not all.has("H") and not all.has("Fe"), "elements removed")
+	for id in Data.MODULES:
+		for recipe in Data.MODULES[id]["recipes"]:
+			for plan in Data.material_plans(recipe):
+				check(not plan["input"].is_empty(), "no free production")
+				for key in plan["input"]:
+					check(Data.ITEMS.has(key) and int(plan["input"][key]) > 0, "valid input")
+			for key in recipe["output"]:
+				check(Data.ITEMS.has(key) and int(recipe["output"][key]) > 0, "valid output")
+			if Data.MODULES[id]["role"] == "generator":
+				check(recipe["output"].has("power") and int(recipe["energy"]) == 0, "generator uses physical fuel")
+			else:
+				check(int(recipe["energy"]) > 0 and not recipe["output"].has("power"), "industrial electricity use")
+	for ids in [Data.RAW, Data.MATERIALS, Data.GOODS]:
+		for id in ids:
+			check(all.has(id), "catalog partition")
+
+func weather_test():
+	var region = {"weather_offset": 0, "bias": 0}
+	var wet = 0
+	var ice = 0
+	for t in range(1, 8):
+		var w = Weather.at(region, t)
+		var state = Weather.exposure(w, wet, ice)
+		wet = state["wet"]
+		ice = state["ice"]
+		if t == 2:
+			check(wet == 4 and ice == 0, "rain wets carriage")
+		if t == 3:
+			check(wet == 0 and ice >= 5, "freeze after rain")
+		if t == 5:
+			check(Weather.gather_yield(w) == 1 and ice == 6, "ice tide restricts collection")
+		if t == 7:
+			check(ice == 2, "thaw reduces icing")
+	check(Weather.at(region, 8)["phase"] == 0, "cycle loops")
+	check(Weather.at({"weather_offset": 3}, 0)["phase"] == 3, "regional phase offset")
+	check(Weather.lose_heat(18, -55, 1, 0) > Weather.lose_heat(18, -55, 0, 0), "insulation reduces heat loss")
+
 func mechanics_test():
 	var game = new_game(36)
-	check(game.cars.size() == 2 and game.production_order().size() == 4, "starter workshop")
-	check(game.draft.size() == 3, "initial draft")
-	var chosen = str(game.draft[0])
-	game.choose_blueprint(chosen)
-	check(game.routes.size() == 3 and game.can_depart(0), "three routes")
-	check(game.route_cost(2) == 7, "long route surcharge")
-	var uid = game.build_module(chosen)
-	check(uid > 0, "opening module construction")
-	if uid > 0:
-		var car = game.cars[1]["uid"]
-		check(not game.place_module(uid, car, Vector2i.ZERO), "overlap rejection")
-		check(game.place_module(uid, car, Vector2i(4, 0)), "install")
-		check(game.uninstall_module(uid), "uninstall")
-		check(game.place_module(uid, car, Vector2i(4, 0)), "reinstall")
-	for id in Data.ITEMS:
-		check(game.buy_price(id) > game.sell_price(id), "same station price spread: " + id)
-	var original_credits = game.credits
-	var original_carbon = game.stock("C")
-	game.sell("C", 1)
-	check(game.credits == original_credits and game.stock("C") == original_carbon, "elements cannot be sold")
-	var gather = game.gather_left
-	game.extend_stop()
-	check(game.gather_left == gather + 1, "extend stop")
-	var chemical = module_uid(game, "chemical")
-	game.set_recipe(chemical, recipe_index("chemical", "polymer"))
-	game.set_material_mode(chemical, 1)
-	game.inventory["hydrogen"] = 2 # isolated alternate-path unit fixture
-	game.inventory["C"] = 2
-	game.inventory["H"] = 0
-	var steel_before = game.stock("steel")
-	game.inventory["fuel"] = game.route_cost(0) # only traction, not production
-	game.depart(0)
-	var forecast = game.preview_production(chemical)
-	check(forecast["count"] == 0, "preview preserves traction")
-	game.step()
-	check(game.stock("fuel") == game.remaining, "traction reserve")
-	check(game.stock("steel") == steel_before, "no production when energy unavailable")
-	game.run_to_station()
-	check(game.phase == "station" and game.legs == 1 and game.stock("fuel") == 0, "safe arrival")
-	game.end(false, "test")
-	game.end(false, "duplicate")
-	check(game.archive["runs"] == 1 and game.archive["wins"] == 0, "archive counted once")
-
-func alternate_and_archive_test():
-	var game = new_game(28)
+	check(game.cars.size() == 2 and game.production_order().size() == 6, "starter workshop and heaters")
+	check(game.allocated() == 4 and game.draft.size() == 3, "starter workers and draft")
 	game.choose_blueprint(game.draft[0])
-	var chemical = module_uid(game, "chemical")
-	for uid in game.production_order():
-		if uid != chemical:
-			game.adjust_worker(uid, -2)
-	game.set_recipe(chemical, recipe_index("chemical", "polymer"))
-	game.set_material_mode(chemical, 1)
-	game.inventory["hydrogen"] = 2 # fixture for specified alternative
-	game.inventory["H"] = 0
-	game.inventory["C"] = 2
-	var polymer = game.stock("polymer")
+	check(game.routes.size() == 3 and game.can_depart(0), "three routes")
+	var target = game.routes[0]["station"]
+	var forecast = game.forecast_route(0)
+	var low = 999
+	for step in range(1, int(game.routes[0]["ticks"]) + 1):
+		low = mini(low, int(Weather.at(target, game.clock + step)["outside"]))
+	check(low == forecast["low"], "route forecast matches real timeline")
+	var before_clock = game.clock
+	var before_coal = game.stock("coal")
+	var before_steel = game.stock("steel")
+	game.collect("coal")
+	check(game.clock == before_clock + 1 and game.stock("coal") >= before_coal + 1, "station gather advances weather")
+	check(game.stock("steel") == before_steel, "no industrial manufacturing while stopped")
+	check(game.routes[0]["station"]["weather_offset"] == target["weather_offset"], "no forecast reroll")
+	# Passive utility construction, placement, and capacity clipping in fixture.
+	game.unlocked_blueprints.append("storage")
+	game.inventory["battery"] = 1
+	var uid = game.build_module("storage")
+	check(uid > 0, "storage construction")
+	var car = game.cars[1]["uid"]
+	check(not game.place_module(uid, car, Vector2i.ZERO), "overlap rejection")
+	check(game.place_module(uid, car, Vector2i(0, 2)), "storage install")
+	check(game.power_capacity() == 100 and game.modules[uid]["workers"] == 0, "passive capacity")
+	game.inventory["power"] = 95
+	check(game.uninstall_module(uid) and game.stock("power") == 80, "storage removal clamps charge")
+	for id in Data.ITEMS:
+		check(game.buy_price(id) > game.sell_price(id), "buy/sell spread " + id)
+	# No electricity consumed and no manufacturing if only traction reserve remains.
+	game.set_enabled(module_uid(game, "generator"), false)
+	for car_data in game.cars:
+		car_data["temp"] = -12.0
+	game.inventory["power"] = game.route_cost(0)
 	game.depart(0)
-	check(game.preview_production(chemical)["count"] == 1, "alternate forecast")
-	game.step()
-	check(game.stock("hydrogen") == 0 and game.stock("C") == 0 and game.stock("polymer") == polymer + 1, "specified alternative executed")
-	game.run_to_station()
-	# Draw only during isolated testing; regular UI does not provide rerolls.
-	for _i in range(25):
-		game.make_draft()
-		if game.draft.has("tech_assembly"):
-			break
-	check(game.draft.has("tech_assembly"), "technology blueprint appears")
-	game.choose_blueprint("tech_assembly")
 	var assembly = module_uid(game, "assembly")
-	check(int(game.recipe_for(assembly)["energy"]) == 1 and not game.unlocked_blueprints.has("tech_assembly"), "technology changes cost not module pool")
-	# Save to an isolated test file, never the player's real archive.
-	var temp_path = "user://tf_smoke_%d.cfg" % Time.get_ticks_usec()
-	var archived = State.new(temp_path)
-	archived.start(2)
-	archived.phase = "station"
-	archived.end(true, "archive fixture")
-	var loaded = State.new(temp_path)
-	check(loaded.archive["wins"] == 1 and loaded.origin_unlocked("salvage"), "archive save/load and origin")
-	loaded.start(4, "salvage")
-	check(loaded.unlocked_blueprints.has("recovery") and loaded.origin_id == "salvage", "alternate origin applied")
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(temp_path))
+	check(game.preview_production(assembly)["count"] == 0, "forecast protects traction")
+	game.step()
+	check(game.stock("power") == game.remaining and game.last_tick["heated"] == 0, "heat cannot consume traction reserve")
+	game.run_to_station()
+	check(game.phase == "station" and game.stock("power") == 0, "safe arrival with no generator")
 
-
-func top_up(game):
-	# Legitimate station operations only; reserve a small working supply and sell surplus.
-	for id in game.station["deposits"]:
-		if game.gather_left <= 0:
-			break
-		game.collect(id)
-	for id in Data.RAW:
-		var excess = maxi(0, game.stock(id) - 2)
-		if excess > 0:
-			game.sell(id, excess)
-	var needed = maxi(0, 36 - game.stock("fuel"))
-	game.buy("fuel", mini(needed, mini(int(game.station["market"]["fuel"]), int(game.credits / game.buy_price("fuel")))))
-
-func configure_product(game, product: String):
-	select_output(game, "assembly", product)
-	if product == "structure":
-		select_output(game, "material", "steel")
-		select_output(game, "chemical", "polymer")
-	elif product == "oxygen_can":
-		select_output(game, "material", "steel")
-		select_output(game, "chemical", "oxygen")
-	elif product == "filter":
-		if game.stock("glass") == 0:
-			select_output(game, "material", "glass")
-		else:
-			select_output(game, "material", "carbon_base")
-		select_output(game, "chemical", "polymer")
-	elif product == "fuel_can":
-		select_output(game, "material", "steel")
-		select_output(game, "chemical", "hydrogen")
-	if game.stock("Fe") < 8 and game.stock("iron_ore") > 0:
-		game.set_recipe(module_uid(game, "recycler"), Data.RAW.find("iron_ore"))
-	elif game.stock("C") < 6 and game.stock("coal") > 0:
-		game.set_recipe(module_uid(game, "recycler"), Data.RAW.find("coal"))
-	elif (game.stock("O") < 8 or game.stock("H") < 8) and game.stock("ice") > 0:
-		game.set_recipe(module_uid(game, "recycler"), Data.RAW.find("ice"))
-	elif game.stock("Si") < 4 and game.stock("quartz") > 0:
-		game.set_recipe(module_uid(game, "recycler"), Data.RAW.find("quartz"))
-	else:
-		game.set_recipe(module_uid(game, "recycler"), Data.RAW.find("scrap"))
+func heat_and_alternatives():
+	var game = new_game(28)
+	var gen = module_uid(game, "generator")
+	var before_coal = game.stock("coal")
+	var before_power = game.stock("power")
+	for uid in game.production_order():
+		if game.role(uid) == "heater":
+			game.set_enabled(uid, false)
+	game.wait_station()
+	check(game.stock("coal") == before_coal - 1 and game.stock("power") == before_power + 5, "coal produces finite electricity")
+	game.set_enabled(gen, false)
+	for car in game.cars:
+		car["temp"] = -18.0
+	var cold = {"phase": 4, "name": "冰潮", "outside": -65, "rain": false, "freeze": true, "thaw": false}
+	var unheated = game.simulate_tick(cold, true, 0, game.inventory.duplicate())
+	for uid in game.production_order():
+		if game.role(uid) == "heater":
+			game.set_enabled(uid, true)
+	var heated = game.simulate_tick(cold, true, 0, game.inventory.duplicate())
+	check(heated["heated"] == 2 and heated["temps"][game.cars[1]["uid"]] > unheated["temps"][game.cars[1]["uid"]], "independent heating per carriage")
+	check(unheated["health"] < game.crew_health and unheated["jobs"] == 0, "cold derates production and survival")
+	game.wetness = 3
+	game.icing = 4
+	var charge = game.stock("power")
+	game.deice()
+	check(game.wetness == 0 and game.icing == 0 and game.stock("power") == charge - 2, "paid station deicing")
+	# Choose a specified scrap alternative (isolated fixture).
+	var material = module_uid(game, "material")
+	game.set_material_mode(material, 1)
+	var before_scrap = game.stock("scrap")
+	var result = game.run_jobs(material, game.inventory, 0, 1)
+	check(result["count"] == 1 and game.stock("scrap") == before_scrap - 2, "scrap alternative executed")
+	# A full battery does not consume generator fuel.
+	game.inventory["power"] = game.power_capacity()
+	before_coal = game.stock("coal")
+	result = game.run_jobs(gen, game.inventory, 0, 1)
+	check(result["count"] == 0 and game.stock("coal") == before_coal, "no wasted fuel when full")
 
 func buy_to(game, id: String, qty: int):
 	var n = mini(maxi(0, qty - game.stock(id)), mini(int(game.station["market"].get(id, 0)), int(game.credits / game.buy_price(id))))
+	if id == "power":
+		n = mini(n, game.power_capacity() - game.stock(id))
 	if n > 0:
 		game.buy(id, n)
+
+func prepare_stop(game):
+	# Ordinary player actions only: choose fuel supplies, collect local raw
+	# materials, sell surplus and buy reserve electricity.
+	buy_to(game, "coal", 5)
+	buy_to(game, "wood", 3)
+	buy_to(game, "power", 40)
+	for id in game.station["deposits"]:
+		if game.gather_left <= 0 or game.phase != "station":
+			break
+		game.collect(id)
+	for id in Data.RAW:
+		var keep = 3
+		if id == "coal" or id == "wood":
+			keep = 8
+		elif id in ["iron_ore", "scrap", "plastic_scrap", "crude"]:
+			keep = 5
+		var excess = maxi(0, game.stock(id) - keep)
+		if excess > 0:
+			game.sell(id, excess)
+	buy_to(game, "coal", 6)
+	buy_to(game, "power", 46)
+
+func configure_product(game, product: String):
+	select_output(game, "assembly", product)
+	if game.stock("steel") < 4:
+		select_output(game, "material", "steel")
+	if product == "insulation" and game.stock("glass") < 1:
+		select_output(game, "chemical", "glass")
+	else:
+		select_output(game, "chemical", "polymer")
 
 func run_test(seed_value: int):
 	var game = new_game(seed_value)
 	game.choose_blueprint(game.draft[0])
-	game.adjust_worker(module_uid(game, "chemical"), 1)
 	game.adjust_worker(module_uid(game, "assembly"), 1)
-	var products = ["structure", "oxygen_can", "filter", "fuel_can"]
+	game.adjust_worker(module_uid(game, "chemical"), 1)
+	var products = ["structure", "insulation", "repair"]
 	var delivered = 0
 	for leg in range(State.MAX_LEGS):
 		check(game.phase == "station", "station leg %d seed %d" % [leg, seed_value])
-		top_up(game)
+		if game.phase != "station":
+			break
+		prepare_stop(game)
 		if not game.draft.is_empty():
 			game.choose_blueprint(game.draft[0])
 		var target = ""
@@ -227,39 +234,48 @@ func run_test(seed_value: int):
 					break
 			var possible = str(game.routes[route_index]["station"]["order"]["item"])
 			target = possible if products.has(possible) else "structure"
-		var order = game.routes[route_index]["station"]["order"]
-		# Market top-ups supplement, rather than replace, the workshop.
-		var planned_quantity = int(Data.REBUILD_NEEDS.get(target, 0)) + (int(order["qty"]) if order["item"] == target else 0)
-		var need = maxi(1, planned_quantity - game.stock(target))
-		var inputs = Data.MODULES["assembly"]["recipes"][recipe_index("assembly", target)]["input"]
-		for id in inputs:
-			buy_to(game, id, mini(2, int(inputs[id]) * need))
-		check(game.can_depart(route_index), "affordable route for seed " + str(seed_value))
+		buy_to(game, "steel", 4)
+		buy_to(game, "polymer", 3)
+		buy_to(game, "glass", 2)
+		buy_to(game, "conductor", 2)
+		check(game.can_depart(route_index), "affordable route seed " + str(seed_value))
 		if not game.can_depart(route_index):
 			break
 		game.depart(route_index)
 		while game.phase == "travel":
 			configure_product(game, target)
 			game.step()
+		if game.phase != "station":
+			break
 		var station_order = game.station["order"]
 		var item = station_order["item"]
 		if game.stock(item) >= int(station_order["qty"]) + int(Data.REBUILD_NEEDS.get(item, 0)):
 			game.fulfill()
 			delivered += 1
-		if game.phase != "station":
-			break
-	# Finish with manufactured products, not inventory injection or terminal purchases.
-	check(game.can_rebuild(), "final manifest ready seed %d: %s" % [seed_value, str(game.missing_materials(Data.REBUILD_NEEDS))])
-	check(delivered >= 1, "at least one paid trade contract seed %d" % seed_value)
+	check(game.can_rebuild(), "manifest ready seed %d: %s" % [seed_value, str(game.missing_materials(Data.REBUILD_NEEDS))])
+	check(delivered >= 1, "paid contracts seed %d" % seed_value)
 	game.finish_rebuild()
-	check(game.phase == "ended" and game.archive["wins"] == 1 and game.origin_unlocked("salvage"), "win and origin unlock")
-	print("seed ", seed_value, ": legs=", game.legs, " orders=", delivered, " credits=", game.credits, " result=", game.last_order)
+	check(game.phase == "ended" and game.archive["wins"] == 1, "complete life line")
+	print("seed ", seed_value, " legs=", game.legs, " orders=", delivered, " health=", game.crew_health, " credits=", game.credits, " result=", game.last_order)
+
+func archive_test():
+	var path = "user://tf06_test_%d.cfg" % Time.get_ticks_usec()
+	var game = State.new(path)
+	game.start(2)
+	game.end(true, "test")
+	var loaded = State.new(path)
+	check(loaded.origin_unlocked("salvage") and loaded.archive["wins"] == 1, "archive and origin")
+	loaded.start(3, "salvage")
+	check(loaded.unlocked_blueprints.has("recovery"), "alternate origin")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 func _initialize():
 	catalog_test()
+	weather_test()
 	mechanics_test()
-	alternate_and_archive_test()
-	for sample in [36, 2026, 77]:
-		run_test(sample)
-	print("SMOKE ", "PASS" if failures == 0 else "FAIL", "  failures=", failures)
+	heat_and_alternatives()
+	archive_test()
+	for seed_value in [36, 2026, 77]:
+		run_test(seed_value)
+	print("SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
