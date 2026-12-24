@@ -1,193 +1,213 @@
 extends RefCounted
-## All catalog entries are original data for this prototype.
+## Original game-unit compositions, not real chemical manufacturing formulae.
 const ITEMS = {
-	"scrap": {"name": "废弃机械", "price": 2, "kind": "raw"},
-	"ewaste": {"name": "电子废品", "price": 3, "kind": "raw"},
-	"cell": {"name": "废旧电池", "price": 4, "kind": "raw"},
-	"fungus": {"name": "变异菌丝", "price": 2, "kind": "raw"},
-	"metal": {"name": "金属", "price": 4, "kind": "material"},
-	"electro": {"name": "电子元件", "price": 5, "kind": "material"},
-	"chem": {"name": "化学材料", "price": 4, "kind": "material"},
-	"alloy": {"name": "复合合金", "price": 10, "kind": "material"},
-	"sensor": {"name": "微型传感器", "price": 11, "kind": "material"},
-	"parts": {"name": "机械零件", "price": 9, "kind": "goods"},
-	"board": {"name": "电路板", "price": 12, "kind": "goods"},
-	"food": {"name": "合成食品", "price": 7, "kind": "goods"},
-	"med": {"name": "药品", "price": 13, "kind": "goods"},
-	"drive": {"name": "动力模块", "price": 36, "kind": "advanced"},
-	"neural": {"name": "神经接口", "price": 40, "kind": "advanced"},
-	"fuel": {"name": "燃料", "price": 5, "kind": "fuel"},
+	"ice": {"name": "水冰", "price": 3, "kind": "raw", "composition": {"H": 8, "O": 4}},
+	"biomass": {"name": "生物质", "price": 6, "kind": "raw", "composition": {"C": 6, "H": 10, "O": 4, "N": 2}},
+	"coal": {"name": "碳质矿石", "price": 4, "kind": "raw", "composition": {"C": 8, "H": 4, "O": 2}},
+	"iron_ore": {"name": "铁矿石", "price": 6, "kind": "raw", "composition": {"Fe": 8, "O": 6}},
+	"quartz": {"name": "石英矿石", "price": 5, "kind": "raw", "composition": {"Si": 4, "O": 8}},
+	"copper_ore": {"name": "铜矿石", "price": 5, "kind": "raw", "composition": {"Cu": 4, "O": 4}},
+	"lithium_ore": {"name": "含锂矿石", "price": 8, "kind": "raw", "composition": {"Li": 4, "Si": 2, "O": 6}},
+	"cell": {"name": "废旧电池", "price": 7, "kind": "raw", "composition": {"Li": 2, "Cu": 2, "C": 4, "O": 4}},
+	"gas_mix": {"name": "混合气体", "price": 5, "kind": "raw", "composition": {"N": 8, "O": 4, "C": 2}},
+	"scrap": {"name": "工业废料", "price": 7, "kind": "raw", "composition": {"Fe": 6, "Cu": 4, "Si": 2, "C": 2}},
+	"H": {"name": "氢 H", "price": 1, "kind": "element", "composition": {"H": 1}},
+	"C": {"name": "碳 C", "price": 1, "kind": "element", "composition": {"C": 1}},
+	"O": {"name": "氧 O", "price": 1, "kind": "element", "composition": {"O": 1}},
+	"N": {"name": "氮 N", "price": 2, "kind": "element", "composition": {"N": 1}},
+	"Fe": {"name": "铁 Fe", "price": 2, "kind": "element", "composition": {"Fe": 1}},
+	"Si": {"name": "硅 Si", "price": 2, "kind": "element", "composition": {"Si": 1}},
+	"Cu": {"name": "铜 Cu", "price": 2, "kind": "element", "composition": {"Cu": 1}},
+	"Li": {"name": "锂 Li", "price": 3, "kind": "element", "composition": {"Li": 1}},
+	"water": {"name": "工业水", "price": 3, "kind": "material", "composition": {"H": 2, "O": 1}},
+	"oxygen": {"name": "氧气", "price": 3, "kind": "material", "composition": {"O": 2}},
+	"hydrogen": {"name": "氢气", "price": 3, "kind": "material", "composition": {"H": 2}},
+	"carbon_base": {"name": "碳基料", "price": 5, "kind": "material", "composition": {"C": 4}},
+	"steel": {"name": "钢坯", "price": 9, "kind": "material", "composition": {"Fe": 4, "C": 1}},
+	"glass": {"name": "玻璃基材", "price": 8, "kind": "material", "composition": {"Si": 2, "O": 4}},
+	"conductor": {"name": "铜导体", "price": 9, "kind": "material", "composition": {"Cu": 4}},
+	"wafer": {"name": "硅基片", "price": 10, "kind": "material", "composition": {"Si": 4}},
+	"active": {"name": "电池活性材料", "price": 13, "kind": "material", "composition": {"Li": 2, "C": 2, "O": 4}},
+	"polymer": {"name": "聚合物", "price": 7, "kind": "material", "composition": {"C": 2, "H": 4}},
+	"culture": {"name": "生物培养基", "price": 15, "kind": "material", "composition": {"C": 4, "H": 8, "O": 4, "N": 2}},
+	"nitrogen_base": {"name": "含氮基材", "price": 9, "kind": "material", "composition": {"N": 2, "H": 4, "O": 2}},
+	"structure": {"name": "结构组件", "price": 32, "kind": "goods", "composition": {"Fe": 8, "C": 4, "H": 4}},
+	"repair": {"name": "维修组件", "price": 31, "kind": "goods", "composition": {"Fe": 4, "C": 3, "Cu": 4, "H": 4}},
+	"electronic": {"name": "电子组件", "price": 34, "kind": "goods", "composition": {"Si": 6, "Cu": 4, "O": 4}},
+	"battery": {"name": "电池模块", "price": 44, "kind": "goods", "composition": {"Li": 2, "C": 8, "O": 4, "Cu": 4, "H": 4}},
+	"fuel_can": {"name": "氢燃料罐", "price": 20, "kind": "goods", "composition": {"H": 4, "Fe": 4, "C": 1}},
+	"oxygen_can": {"name": "氧气补给罐", "price": 20, "kind": "goods", "composition": {"O": 4, "Fe": 4, "C": 1}},
+	"filter": {"name": "过滤芯", "price": 26, "kind": "goods", "composition": {"C": 6, "H": 4, "Si": 2, "O": 4}},
+	"ration": {"name": "压缩口粮", "price": 40, "kind": "goods", "composition": {"C": 8, "H": 18, "O": 9, "N": 4}},
+	"medkit": {"name": "医疗包", "price": 32, "kind": "goods", "composition": {"C": 6, "H": 14, "O": 5, "N": 2}},
+	"agri": {"name": "农业培养包", "price": 35, "kind": "goods", "composition": {"N": 4, "H": 14, "O": 7, "C": 4}},
+	"fuel": {"name": "能源", "price": 2, "kind": "fuel", "composition": {}},
 }
-const RAW = ["scrap", "ewaste", "cell", "fungus"]
-const BASIC_GOODS = ["parts", "board", "food", "med"]
-const ADVANCED_GOODS = ["drive", "neural"]
-const GOODS = ["parts", "board", "food", "med", "drive", "neural"]
+const RAW = ["ice", "biomass", "coal", "iron_ore", "quartz", "copper_ore", "lithium_ore", "cell", "gas_mix", "scrap"]
+const ELEMENTS = ["H", "C", "O", "N", "Fe", "Si", "Cu", "Li"]
+const MATERIALS = ["water", "oxygen", "hydrogen", "carbon_base", "steel", "glass", "conductor", "wafer", "active", "polymer", "culture", "nitrogen_base"]
+const GOODS = ["structure", "repair", "electronic", "battery", "fuel_can", "oxygen_can", "filter", "ration", "medkit", "agri"]
+const BASIC_GOODS = ["structure", "repair", "filter", "oxygen_can", "fuel_can", "ration"]
+const ADVANCED_GOODS = ["electronic", "battery", "medkit", "agri"]
 const MODULES = {
 	"recycler": {
-		"name": "拆解模块", "size": Vector2i(2, 2), "tag": "回收", "color": Color("#b88a4c"), "slots": 2,
-		"desc": "从沿途废品中提取基础工业材料。",
+		"name": "物质分解机",
+		"size": Vector2i(2, 2),
+		"tag": "分解",
+		"color": Color("#b88a4c"),
+		"slots": 2,
+		"desc": "将采集物质转化为抽象基础元素，全部产物进入共享库存。",
 		"recipes": [
-			{"name": "机械拆解", "grade": 3, "input": {"scrap": 2}, "output": {"metal": 2}, "alternatives": [
-				{"name": "混合废料", "input": {"scrap": 1, "ewaste": 2}},
-				{"name": "电子壳体", "input": {"ewaste": 3}},
-			]},
-			{"name": "电子拆解", "grade": 2, "input": {"ewaste": 2}, "output": {"electro": 2}, "alternatives": [
-				{"name": "电池控制板", "input": {"cell": 3}},
-				{"name": "混合电子废料", "input": {"ewaste": 1, "scrap": 2}},
-			]},
-			{"name": "电池提取", "grade": 1, "input": {"cell": 2}, "output": {"chem": 2}, "alternatives": [
-				{"name": "菌丝萃取", "input": {"fungus": 4}},
-			]},
-			{"name": "整机分拣", "grade": 2, "input": {"scrap": 2, "ewaste": 1}, "output": {"metal": 2, "electro": 1}, "alternatives": [
-				{"name": "混合残骸", "input": {"scrap": 2, "cell": 2}},
-			]},
-		],
-	},
-	"mechanic": {
-		"name": "机械加工模块", "size": Vector2i(2, 1), "tag": "制造", "color": Color("#df9858"), "slots": 2,
-		"desc": "加工机械零件、合金与动力模块。",
-		"recipes": [
-			{"name": "精密加工", "grade": 3, "input": {"metal": 1}, "output": {"parts": 1}, "alternatives": [
-				{"name": "废件翻修", "input": {"scrap": 2}},
-			]},
-			{"name": "批量机加工", "grade": 2, "input": {"alloy": 1, "metal": 1}, "output": {"parts": 3}, "alternatives": [
-				{"name": "粗料批制", "input": {"scrap": 5, "metal": 1}},
-			]},
-			{"name": "控制板装配", "grade": 1, "input": {"electro": 2, "metal": 1}, "output": {"board": 1}, "alternatives": [
-				{"name": "旧板再造", "input": {"ewaste": 3, "metal": 1}},
-			]},
-			{"name": "合金压铸", "grade": 2, "input": {"metal": 2, "chem": 1}, "output": {"alloy": 1}, "alternatives": [
-				{"name": "废钢复合", "input": {"scrap": 4, "chem": 1}},
-			]},
-			{"name": "动力模块组装", "grade": 2, "input": {"parts": 2, "board": 1}, "output": {"drive": 1}, "alternatives": [
-				{"name": "合金机组", "input": {"parts": 1, "alloy": 1, "board": 1}},
-			]},
-		],
-	},
-	"electronics": {
-		"name": "电子加工模块", "size": Vector2i(2, 1), "tag": "微电子", "color": Color("#58bdb9"), "slots": 2,
-		"desc": "制造电路板、传感器与神经接口。",
-		"recipes": [
-			{"name": "电路板制造", "grade": 3, "input": {"electro": 1}, "output": {"board": 1}, "alternatives": [
-				{"name": "废板修复", "input": {"ewaste": 2}},
-			]},
-			{"name": "批量封装", "grade": 2, "input": {"electro": 2, "chem": 1}, "output": {"board": 3}, "alternatives": [
-				{"name": "回收板封装", "input": {"ewaste": 5}},
-			]},
-			{"name": "微型组件", "grade": 1, "input": {"metal": 2}, "output": {"parts": 1}, "alternatives": [
-				{"name": "废件精整", "input": {"scrap": 3}},
-			]},
-			{"name": "传感器组装", "grade": 3, "input": {"electro": 2}, "output": {"sensor": 1}, "alternatives": [
-				{"name": "拆机校准", "input": {"ewaste": 3, "metal": 1}},
-			]},
-			{"name": "神经接口组装", "grade": 2, "input": {"board": 1, "sensor": 1, "chem": 1}, "output": {"neural": 1}, "alternatives": [
-				{"name": "双板接口", "input": {"board": 2, "chem": 2}},
-			]},
+			{"name": "水冰分解", "grade": 1, "input": {"ice": 1}, "output": {"H": 8, "O": 4}, "energy": 1, "alternatives": []},
+			{"name": "生物质分解", "grade": 1, "input": {"biomass": 1}, "output": {"C": 6, "H": 10, "O": 4, "N": 2}, "energy": 1, "alternatives": []},
+			{"name": "碳质矿石分解", "grade": 1, "input": {"coal": 1}, "output": {"C": 8, "H": 4, "O": 2}, "energy": 1, "alternatives": []},
+			{"name": "铁矿石分解", "grade": 1, "input": {"iron_ore": 1}, "output": {"Fe": 8, "O": 6}, "energy": 1, "alternatives": []},
+			{"name": "石英矿石分解", "grade": 1, "input": {"quartz": 1}, "output": {"Si": 4, "O": 8}, "energy": 1, "alternatives": []},
+			{"name": "铜矿石分解", "grade": 1, "input": {"copper_ore": 1}, "output": {"Cu": 4, "O": 4}, "energy": 1, "alternatives": []},
+			{"name": "含锂矿石分解", "grade": 1, "input": {"lithium_ore": 1}, "output": {"Li": 4, "Si": 2, "O": 6}, "energy": 2, "alternatives": []},
+			{"name": "废旧电池分解", "grade": 1, "input": {"cell": 1}, "output": {"Li": 2, "Cu": 2, "C": 4, "O": 4}, "energy": 2, "alternatives": []},
+			{"name": "混合气体分解", "grade": 1, "input": {"gas_mix": 1}, "output": {"N": 8, "O": 4, "C": 2}, "energy": 1, "alternatives": []},
+			{"name": "工业废料分解", "grade": 1, "input": {"scrap": 1}, "output": {"Fe": 6, "Cu": 4, "Si": 2, "C": 2}, "energy": 2, "alternatives": []},
 		],
 	},
 	"chemical": {
-		"name": "化工模块", "size": Vector2i(2, 2), "tag": "化学", "color": Color("#a68be4"), "slots": 2,
-		"desc": "提取化学材料、制药、合成燃料及复合材料。",
+		"name": "化学合成机",
+		"size": Vector2i(2, 2),
+		"tag": "化工",
+		"color": Color("#a68be4"),
+		"slots": 2,
+		"desc": "合成通用化学材料，部分配方允许等元素替代。",
 		"recipes": [
-			{"name": "电解提取", "grade": 3, "input": {"cell": 1}, "output": {"chem": 2}, "alternatives": [
-				{"name": "生化分解", "input": {"fungus": 3}},
-			]},
-			{"name": "合成燃料", "grade": 2, "input": {"chem": 1}, "output": {"fuel": 2}, "alternatives": [
-				{"name": "旧电芯转化", "input": {"cell": 2}},
-				{"name": "生物燃料", "input": {"fungus": 2, "cell": 1}},
-			]},
-			{"name": "药剂合成", "grade": 1, "input": {"chem": 1, "fungus": 1}, "output": {"med": 1}, "alternatives": [
-				{"name": "纯生化制药", "input": {"fungus": 3}},
-			]},
-			{"name": "化学复合", "grade": 2, "input": {"metal": 1, "chem": 2}, "output": {"alloy": 1}, "alternatives": [
-				{"name": "废料复合", "input": {"scrap": 3, "cell": 2}},
-			]},
+			{"name": "聚合物合成", "grade": 2, "input": {"C": 2, "H": 4}, "output": {"polymer": 1}, "energy": 1, "alternatives": [{"name": "氢气原料", "input": {"C": 2, "hydrogen": 2}}]},
+			{"name": "工业水合成", "grade": 2, "input": {"H": 2, "O": 1}, "output": {"water": 1}, "energy": 1, "alternatives": [{"name": "氢气原料", "input": {"hydrogen": 1, "O": 1}}]},
+			{"name": "氧气合成", "grade": 2, "input": {"O": 2}, "output": {"oxygen": 1}, "energy": 1, "alternatives": []},
+			{"name": "氢气合成", "grade": 2, "input": {"H": 2}, "output": {"hydrogen": 1}, "energy": 1, "alternatives": []},
+			{"name": "含氮基材合成", "grade": 2, "input": {"N": 2, "H": 4, "O": 2}, "output": {"nitrogen_base": 1}, "energy": 1, "alternatives": [{"name": "工业水原料", "input": {"N": 2, "water": 2}}]},
+		],
+	},
+	"material": {
+		"name": "材料加工机",
+		"size": Vector2i(2, 2),
+		"tag": "材料",
+		"color": Color("#df9858"),
+		"slots": 2,
+		"desc": "加工钢坯、玻璃和碳基材料。",
+		"recipes": [
+			{"name": "钢坯合成", "grade": 2, "input": {"Fe": 4, "C": 1}, "output": {"steel": 1}, "energy": 1, "alternatives": []},
+			{"name": "碳基料合成", "grade": 2, "input": {"C": 4}, "output": {"carbon_base": 1}, "energy": 1, "alternatives": []},
+			{"name": "玻璃基材合成", "grade": 2, "input": {"Si": 2, "O": 4}, "output": {"glass": 1}, "energy": 1, "alternatives": []},
+		],
+	},
+	"assembly": {
+		"name": "工业装配机",
+		"size": Vector2i(3, 2),
+		"tag": "装配",
+		"color": Color("#78b9bd"),
+		"slots": 2,
+		"desc": "将中间材料装配成机械、电子与补给商品。",
+		"recipes": [
+			{"name": "结构组件装配", "grade": 3, "input": {"steel": 2, "polymer": 1}, "output": {"structure": 1}, "energy": 2, "alternatives": []},
+			{"name": "维修组件装配", "grade": 3, "input": {"steel": 1, "conductor": 1, "polymer": 1}, "output": {"repair": 1}, "energy": 2, "alternatives": []},
+			{"name": "电子组件装配", "grade": 3, "input": {"wafer": 1, "conductor": 1, "glass": 1}, "output": {"electronic": 1}, "energy": 2, "alternatives": []},
+			{"name": "过滤芯装配", "grade": 3, "input": {"carbon_base": 1, "polymer": 1, "glass": 1}, "output": {"filter": 1}, "energy": 2, "alternatives": []},
+			{"name": "氧气补给罐装配", "grade": 3, "input": {"oxygen": 2, "steel": 1}, "output": {"oxygen_can": 1}, "energy": 2, "alternatives": []},
+			{"name": "氢燃料罐装配", "grade": 3, "input": {"hydrogen": 2, "steel": 1}, "output": {"fuel_can": 1}, "energy": 2, "alternatives": []},
+		],
+	},
+	"precision": {
+		"name": "精密加工机",
+		"size": Vector2i(2, 2),
+		"tag": "电子",
+		"color": Color("#58bdb9"),
+		"slots": 2,
+		"desc": "加工铜导体和硅基片，开启电子产品生产。",
+		"recipes": [
+			{"name": "铜导体合成", "grade": 2, "input": {"Cu": 4}, "output": {"conductor": 1}, "energy": 1, "alternatives": []},
+			{"name": "硅基片合成", "grade": 2, "input": {"Si": 4}, "output": {"wafer": 1}, "energy": 1, "alternatives": []},
 		],
 	},
 	"bio": {
-		"name": "生物培育模块", "size": Vector2i(2, 2), "tag": "生物", "color": Color("#83bc7e"), "slots": 2,
-		"desc": "培育菌丝、合成食品、制药和生物传感器。",
+		"name": "生物反应器",
+		"size": Vector2i(2, 3),
+		"tag": "生化",
+		"color": Color("#83bc7e"),
+		"slots": 2,
+		"desc": "合成培养基并制造民生产品。",
 		"recipes": [
-			{"name": "蛋白培育", "grade": 3, "input": {"fungus": 1}, "output": {"food": 2}, "alternatives": [
-				{"name": "合成营养液", "input": {"chem": 2}},
-			]},
-			{"name": "生物制药", "grade": 2, "input": {"fungus": 2}, "output": {"med": 1}, "alternatives": [
-				{"name": "化学培养", "input": {"chem": 1, "fungus": 1}},
-			]},
-			{"name": "发酵提取", "grade": 1, "input": {"fungus": 2}, "output": {"chem": 1}, "alternatives": [
-				{"name": "营养液回收", "input": {"food": 2}},
-			]},
-			{"name": "生物传感器", "grade": 2, "input": {"fungus": 2, "electro": 1}, "output": {"sensor": 1}, "alternatives": [
-				{"name": "培养基标定", "input": {"food": 2, "electro": 1}},
-			]},
+			{"name": "生物培养基合成", "grade": 2, "input": {"C": 4, "H": 8, "O": 4, "N": 2}, "output": {"culture": 1}, "energy": 2, "alternatives": [{"name": "工业水培养", "input": {"C": 4, "water": 4, "N": 2}}]},
+			{"name": "压缩口粮装配", "grade": 3, "input": {"culture": 2, "water": 1}, "output": {"ration": 1}, "energy": 2, "alternatives": []},
+			{"name": "医疗包装配", "grade": 3, "input": {"culture": 1, "water": 1, "polymer": 1}, "output": {"medkit": 1}, "energy": 2, "alternatives": []},
+			{"name": "农业培养包装配", "grade": 3, "input": {"nitrogen_base": 1, "culture": 1, "water": 1}, "output": {"agri": 1}, "energy": 2, "alternatives": []},
 		],
 	},
-	"refinery": {
-		"name": "能源精炼模块", "size": Vector2i(2, 3), "tag": "能源", "color": Color("#e3c76e"), "slots": 2,
-		"desc": "再生能源、冶炼合金和装配动力模块。",
+	"energy": {
+		"name": "能源工坊",
+		"size": Vector2i(2, 2),
+		"tag": "能源",
+		"color": Color("#e3c76e"),
+		"slots": 2,
+		"desc": "制造电池材料和储能商品；储能商品不提供免费的牵引电力。",
 		"recipes": [
-			{"name": "电池再生", "grade": 3, "input": {"cell": 1}, "output": {"fuel": 2}, "alternatives": [
-				{"name": "化学储能", "input": {"chem": 2}},
-			]},
-			{"name": "热解冶炼", "grade": 2, "input": {"scrap": 2}, "output": {"metal": 2}, "alternatives": [
-				{"name": "混合冶炼", "input": {"scrap": 1, "ewaste": 2}},
-			]},
-			{"name": "工业提炼", "grade": 1, "input": {"cell": 2}, "output": {"chem": 1}, "alternatives": [
-				{"name": "生物提炼", "input": {"fungus": 3}},
-			]},
-			{"name": "高温熔炼", "grade": 3, "input": {"metal": 2}, "output": {"alloy": 1}, "alternatives": [
-				{"name": "废钢熔炼", "input": {"scrap": 4, "chem": 1}},
-			]},
-			{"name": "储能机组", "grade": 2, "input": {"alloy": 1, "parts": 1, "cell": 2}, "output": {"drive": 1}, "alternatives": [
-				{"name": "再生机组", "input": {"parts": 2, "board": 1, "cell": 1}},
-			]},
+			{"name": "电池活性材料合成", "grade": 2, "input": {"Li": 2, "C": 2, "O": 4}, "output": {"active": 1}, "energy": 2, "alternatives": []},
+			{"name": "电池模块装配", "grade": 3, "input": {"active": 1, "carbon_base": 1, "conductor": 1, "polymer": 1}, "output": {"battery": 1}, "energy": 2, "alternatives": []},
+			{"name": "氢燃料罐装配", "grade": 3, "input": {"hydrogen": 2, "steel": 1}, "output": {"fuel_can": 1}, "energy": 2, "alternatives": []},
 		],
 	},
-	"medical": {
-		"name": "医疗模块", "size": Vector2i(1, 2), "tag": "医疗", "color": Color("#e07991"), "slots": 2,
-		"desc": "生产药品、营养剂并校准神经接口。",
+	"recovery": {
+		"name": "回收拆解机",
+		"size": Vector2i(2, 2),
+		"tag": "回收",
+		"color": Color("#e07991"),
+		"slots": 2,
+		"desc": "按元素构成回收工业产品，向下取整返还一半；其余视为损耗。",
 		"recipes": [
-			{"name": "精制药品", "grade": 3, "input": {"chem": 1}, "output": {"med": 1}, "alternatives": [
-				{"name": "急救药剂", "input": {"fungus": 2}},
-			]},
-			{"name": "复合急救药剂", "grade": 2, "input": {"food": 1, "chem": 1}, "output": {"med": 2}, "alternatives": [
-				{"name": "菌丝急救剂", "input": {"fungus": 3, "chem": 1}},
-			]},
-			{"name": "营养合剂", "grade": 1, "input": {"fungus": 2}, "output": {"food": 1}, "alternatives": [
-				{"name": "人工营养剂", "input": {"chem": 2}},
-			]},
-			{"name": "神经接口校准", "grade": 3, "input": {"board": 1, "sensor": 1, "med": 1}, "output": {"neural": 1}, "alternatives": [
-				{"name": "替代神经电路", "input": {"board": 2, "sensor": 1, "fungus": 1}},
-			]},
+			{"name": "结构组件回收", "grade": 1, "input": {"structure": 1}, "output": {"Fe": 4, "C": 2, "H": 2}, "energy": 1, "alternatives": []},
+			{"name": "维修组件回收", "grade": 1, "input": {"repair": 1}, "output": {"Fe": 2, "C": 1, "Cu": 2, "H": 2}, "energy": 1, "alternatives": []},
+			{"name": "电子组件回收", "grade": 1, "input": {"electronic": 1}, "output": {"Si": 3, "Cu": 2, "O": 2}, "energy": 1, "alternatives": []},
+			{"name": "电池模块回收", "grade": 1, "input": {"battery": 1}, "output": {"Li": 1, "C": 4, "O": 2, "Cu": 2, "H": 2}, "energy": 1, "alternatives": []},
+			{"name": "氢燃料罐回收", "grade": 1, "input": {"fuel_can": 1}, "output": {"H": 2, "Fe": 2}, "energy": 1, "alternatives": []},
+			{"name": "氧气补给罐回收", "grade": 1, "input": {"oxygen_can": 1}, "output": {"O": 2, "Fe": 2}, "energy": 1, "alternatives": []},
+			{"name": "过滤芯回收", "grade": 1, "input": {"filter": 1}, "output": {"C": 3, "H": 2, "Si": 1, "O": 2}, "energy": 1, "alternatives": []},
+			{"name": "压缩口粮回收", "grade": 1, "input": {"ration": 1}, "output": {"C": 4, "H": 9, "O": 4, "N": 2}, "energy": 1, "alternatives": []},
+			{"name": "医疗包回收", "grade": 1, "input": {"medkit": 1}, "output": {"C": 3, "H": 7, "O": 2, "N": 1}, "energy": 1, "alternatives": []},
+			{"name": "农业培养包回收", "grade": 1, "input": {"agri": 1}, "output": {"N": 2, "H": 7, "O": 3, "C": 2}, "energy": 1, "alternatives": []},
 		],
 	},
 }
-# Blueprint ownership and construction are separate. Costs are per module.
 const MODULE_COSTS = {
-	"recycler": {"credits": 8, "materials": {"metal": 2}},
-	"mechanic": {"credits": 12, "materials": {"metal": 3, "electro": 1}},
-	"electronics": {"credits": 14, "materials": {"metal": 2, "electro": 2}},
-	"chemical": {"credits": 18, "materials": {"metal": 3, "chem": 2, "parts": 1}},
-	"bio": {"credits": 10, "materials": {"metal": 2, "chem": 1}},
-	"refinery": {"credits": 20, "materials": {"metal": 3, "electro": 1, "board": 1}},
-	"medical": {"credits": 15, "materials": {"metal": 2, "chem": 2}},
+	"recycler": {"credits": 12, "materials": {"steel": 2}},
+	"chemical": {"credits": 14, "materials": {"steel": 2, "polymer": 1}},
+	"material": {"credits": 14, "materials": {"steel": 2, "glass": 1}},
+	"assembly": {"credits": 18, "materials": {"steel": 3, "polymer": 1}},
+	"precision": {"credits": 16, "materials": {"steel": 2, "polymer": 1}},
+	"bio": {"credits": 16, "materials": {"steel": 2, "polymer": 1}},
+	"energy": {"credits": 16, "materials": {"steel": 2, "polymer": 1}},
+	"recovery": {"credits": 14, "materials": {"steel": 2, "polymer": 1}},
 }
-# Hulls provide space only; they never have recipes or workers.
 const CARRIAGES = {
-	"light": {"name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 10, "materials": {"metal": 2}},
-	"standard": {"name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 16, "materials": {"metal": 3, "electro": 1}},
-	"heavy": {"name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 24, "materials": {"metal": 5, "electro": 1, "parts": 1}},
+	"light": {"name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 16, "materials": {"steel": 2}},
+	"standard": {"name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 22, "materials": {"steel": 3, "polymer": 1}},
+	"heavy": {"name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 32, "materials": {"structure": 2, "steel": 2}},
 }
 const STATIONS = [
-	{"name": "红锈拆车场", "kind": "拆解聚落", "raw": ["scrap", "ewaste", "cell"], "desc": "露天堆放着报废的运输机械。"},
-	{"name": "霓虹旧市", "kind": "黑市", "raw": ["ewaste", "cell", "scrap"], "desc": "废旧终端与改造零件流入这里。"},
-	{"name": "深井矿站", "kind": "工业站", "raw": ["scrap", "cell", "ewaste"], "desc": "幸存的重型设备尚未完全拆除。"},
-	{"name": "菌光温室", "kind": "生物聚落", "raw": ["fungus", "cell", "ewaste"], "desc": "地下培养舱储存着活性菌种。"},
-	{"name": "沉寂数据塔", "kind": "企业遗址", "raw": ["ewaste", "scrap", "cell"], "desc": "服务器与供电电池散落在站台。"},
-	{"name": "余烬医疗站", "kind": "医疗聚落", "raw": ["fungus", "ewaste", "scrap"], "desc": "临时诊所仍在向幸存者开放。"},
-	{"name": "白噪回收港", "kind": "贸易港", "raw": ["cell", "scrap", "fungus"], "desc": "轨旁市场收集来自各区的货物。"},
-	{"name": "黑雨物流城", "kind": "物流枢纽", "raw": ["scrap", "fungus", "ewaste"], "desc": "封闭仓库内还有旧时代的设施。"},
+	{"name": "红锈矿站", "kind": "矿业站", "raw": ["iron_ore", "coal", "scrap"], "demand": ["repair", "structure", "oxygen_can"], "desc": "旧钢铁厂已停摆，矿石仍在轨旁堆积。"},
+	{"name": "白盐冰原", "kind": "矿业站", "raw": ["ice", "quartz", "lithium_ore"], "demand": ["filter", "structure", "fuel_can"], "desc": "冻土下残留旧时代的矿脉。"},
+	{"name": "菌光温室", "kind": "农业站", "raw": ["biomass", "ice", "gas_mix"], "demand": ["agri", "filter", "structure"], "desc": "幸存者用密封温室重新培植作物。"},
+	{"name": "沉寂数据塔", "kind": "科研遗址", "raw": ["scrap", "cell", "quartz"], "demand": ["electronic", "battery", "repair"], "desc": "科研设施的废弃设备仍可回收。"},
+	{"name": "余烬能源站", "kind": "能源站", "raw": ["cell", "lithium_ore", "gas_mix"], "demand": ["battery", "fuel_can", "structure"], "desc": "尚可运转的电网向列车出售能源。"},
+	{"name": "铜岭采矿场", "kind": "矿业站", "raw": ["copper_ore", "iron_ore", "quartz"], "demand": ["repair", "oxygen_can", "structure"], "desc": "各类矿石储备分散在矿坑和转运场。"},
+	{"name": "霓虹旧市", "kind": "贸易站", "raw": ["scrap", "biomass", "copper_ore"], "demand": ["electronic", "medkit", "filter"], "desc": "幸存的商人交换旧工业制品。"},
+	{"name": "白噪回收港", "kind": "废墟站", "raw": ["scrap", "cell", "coal"], "demand": ["repair", "filter", "oxygen_can"], "desc": "旧货运仓库里堆满了失效机械。"},
+	{"name": "远岸物流城", "kind": "工业城市", "raw": ["copper_ore", "gas_mix", "biomass"], "demand": ["ration", "medkit", "structure"], "desc": "新的聚落正在废弃物流中心成长。"},
 ]
+const REBUILD_NEEDS = {"structure": 2, "oxygen_can": 2, "filter": 1}
+const STARTERS = ["recycler", "chemical", "material", "assembly"]
+const TECHS = {
+	"tech_recycler": {"name": "低耗物质分解", "module": "recycler", "desc": "高耗分解配方能源 -1（最低1），不改变元素产量。"},
+	"tech_assembly": {"name": "精益工业装配", "module": "assembly", "desc": "工业装配配方能源 -1（最低1），提高生产利润。"},
+	"tech_bio": {"name": "生化节能工艺", "module": "bio", "desc": "生物反应器配方能源 -1（最低1）。"},
+	"tech_energy": {"name": "储能节能工艺", "module": "energy", "desc": "能源工坊配方能源 -1（最低1），不直接产生能源。"}
+}
 
 static func item_name(id: String) -> String:
 	if ITEMS.has(id):
