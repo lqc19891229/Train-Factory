@@ -184,5 +184,5 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 		result["energy"] = state["energy"]
 		result["ticks"] = ticks
 	result["profit"] = int(order["pay"]) - int(result["cost"]) - int(result["transport"])
-	result["slack"] = int(order["deadline"]) - game.clock - int(result["eta"])
+	result["slack"] = 0 if order.get("development_project", false) else int(order["deadline"]) - game.clock - int(result["eta"])
 	return result

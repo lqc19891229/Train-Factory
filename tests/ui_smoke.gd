@@ -1,4 +1,5 @@
 extends SceneTree
+const Development = preload("res://scripts/city_development.gd")
 func _initialize():
 	call_deferred("run")
 
@@ -9,77 +10,77 @@ func run():
 	scene.game.persist_archive = false
 	scene.action("start", [36])
 	await process_frame
-	assert(scene.game.routes.size() == 3 and scene.game.draft.is_empty())
+	var capital = Development.CAPITAL
+	assert(scene.game.station["id"] == capital and scene.game.routes.size() >= 2 and scene.game.outposts.is_empty())
 	for mode in ["map", "orders", "research", "module", "logistics"]:
 		scene.action("center_mode", [mode])
 		await process_frame
 		assert(scene.center_mode == mode)
-	var contract_id = scene.game.station["order"]["id"]
-	scene.action("open_plan", ["start", contract_id])
+	scene.action("open_development", [capital])
 	await process_frame
-	assert(scene.center_mode == "plan")
-	scene.action("accept_contract", ["start", contract_id])
+	assert(scene.center_mode == "development")
+	# Test fixture supplies one actual item; UI action must consume it and save partial progress.
+	scene.game.inventory["structure"] = 1
+	scene.action("contribute_development", [capital, "structure", 1])
 	await process_frame
-	assert(scene.game.contract("start", contract_id)["state"] == "accepted")
-	scene.action("queue_contract", ["start", contract_id, "train"])
+	assert(scene.game.station["development_progress"]["structure"] == 1 and scene.game.stock("structure") == 0)
+	var request = scene.game.development_request_id(capital, "structure")
+	scene.action("open_plan", [capital, request])
 	await process_frame
-	assert(scene.game.plan_contract("start", contract_id)["queued"])
-	scene.action("open_base", ["start"])
+	assert(scene.center_mode == "plan" and scene.game.contract(capital, request)["qty"] == 2)
+	scene.action("queue_contract", [capital, request, "train"])
 	await process_frame
-	assert(scene.center_mode == "base")
+	assert(scene.game.plan_contract(capital, request)["queued"])
+	scene.action("center_mode", ["research"])
+	await process_frame
+	scene.action("research_blueprint", ["precision"])
+	await process_frame
+	assert(scene.game.research_project["remaining"] == 3 and not scene.game.unlocked_blueprints.has("precision"))
+	scene.action("open_base", [capital])
+	await process_frame
 	scene.action("buy_outpost", [])
 	await process_frame
-	assert(scene.game.outposts.has("start"))
-	scene.action("transfer", ["start", "steel", 2, true])
-	scene.action("transfer", ["start", "scrap", 4, true])
-	scene.action("transfer", ["start", "power", 10, true])
+	assert(scene.game.outposts.has(capital) and scene.game.world_stations[capital]["development"] == 1)
+	scene.action("transfer", [capital, "steel", 2, true])
+	scene.action("transfer", [capital, "scrap", 4, true])
+	scene.action("transfer", [capital, "power", 10, true])
 	await process_frame
-	scene.action("build_outpost_module", ["start", "material"])
+	scene.action("build_outpost_module", [capital, "material"])
 	await process_frame
 	var uid = scene.selected_base_uid
 	assert(uid > 0)
 	scene.base_module_placed(uid, 1, Vector2i.ZERO)
 	await process_frame
-	assert(scene.game.get_outpost("start").modules[uid]["car_uid"] == 1)
+	assert(scene.game.get_outpost(capital).modules[uid]["car_uid"] == 1)
 	scene.base_material_changed(2, uid)
 	await process_frame
 	scene.action("wait_station", [])
 	await process_frame
-	assert(scene.game.get_outpost("start").stock("steel") == 2)
+	assert(scene.game.get_outpost(capital).stock("steel") == 2 and scene.game.research_project["remaining"] == 2)
 	scene.action("center_mode", ["map"])
 	await process_frame
 	scene.action("map_preview", [3])
 	await process_frame
 	assert(scene.map_preview == 3 and scene.game.clock == 1)
-	scene.action("depart", [0])
+	var route = -1
+	for i in range(scene.game.routes.size()):
+		if scene.game.can_depart(i):
+			route = i
+			break
+	assert(route >= 0)
+	scene.action("depart", [route])
 	await process_frame
 	assert(scene.game.phase == "travel")
 	scene.action("run_to_station", [])
 	await process_frame
-	assert(scene.game.phase == "station")
-	scene.action("open_base", ["start"])
+	assert(scene.game.phase == "station" and scene.game.station["id"] != capital and scene.game.unlocked_blueprints.has("precision"))
+	scene.action("open_base", [capital])
 	await process_frame
-	assert(not scene.game.can_edit_outpost("start") and scene.game.get_outpost("start").stock("steel") == 4)
-	var here = scene.game.station["id"]
-	scene.action("open_base", [here])
+	assert(not scene.game.can_edit_outpost(capital) and scene.game.get_outpost(capital).stock("steel") == 4)
+	scene.action("open_development", [capital])
 	await process_frame
-	scene.action("buy_outpost", [])
-	await process_frame
-	assert(scene.game.outposts.size() == 2)
-	scene.action("specialize_outpost", [here, "metal"])
-	await process_frame
-	assert(scene.game.outposts[here].specialization == "metal")
-	scene.action("transfer", [here, "wood", 1, true])
-	await process_frame
-	scene.action("logistics_prefill", [here, "start", "wood", 1])
-	await process_frame
-	assert(scene.center_mode == "logistics" and scene.logistics_source == here)
-	scene.action("create_shipment", [here, "start", "wood", 1])
-	await process_frame
-	scene.action("service_logistics", [])
-	await process_frame
-	assert(scene.game.shipments.size() == 1 and scene.game.shipments[0]["onboard"] == 1)
-	var path = "user://tf11_ui_%d.save" % Time.get_ticks_usec()
+	assert(scene.center_mode == "development" and not scene.game.can_contribute_development(capital, "structure", 1))
+	var path = "user://tf12_ui_%d.save" % Time.get_ticks_usec()
 	scene.action("save_campaign", [path])
 	await process_frame
 	assert(FileAccess.file_exists(path))
@@ -88,7 +89,7 @@ func run():
 	assert(scene.game.outposts.is_empty())
 	scene.action("load_campaign", [path])
 	await process_frame
-	assert(scene.game.outposts.has("start") and scene.selected_station_id == scene.game.station["id"] and scene.game.shipments[0]["onboard"] == 1)
+	assert(scene.game.outposts.has(capital) and scene.game.world_stations[capital]["development_progress"]["structure"] == 1 and scene.game.unlocked_blueprints.has("precision"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.11 UI SMOKE PASS")
+	print("V0.12 UI SMOKE PASS")
 	quit()

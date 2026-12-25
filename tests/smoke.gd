@@ -1,4 +1,5 @@
 extends SceneTree
+const Development = preload("res://scripts/city_development.gd")
 const CityEconomy = preload("res://scripts/city_economy.gd")
 const Data = preload("res://scripts/game_data.gd")
 const State = preload("res://scripts/run_state.gd")
@@ -10,11 +11,17 @@ func check(ok: bool, message: String):
 		failures += 1
 		push_error(message)
 
-func new_game(seed_value: int):
+func new_game(seed_value: int, capital_start: bool = false):
 	var game = State.new()
 	game.persist_archive = false
 	game.archive = {"runs": 0, "wins": 0, "best_rep": 0}
 	game.start(seed_value)
+	# V0.11 regression fixtures begin at the previous port; V0.12 integration tests start at the actual capital.
+	if not capital_start:
+		game.station = game.world_stations["start"]
+		game.visited.clear()
+		game.visited.append(game.station["name"])
+		game.generate_routes()
 	return game
 
 func module_uid(game, id: String) -> int:
@@ -248,10 +255,9 @@ func economy_test():
 		game.advance_economy()
 	check(city["order_serial"] > old_order, "expired remote contract refreshes from deficits")
 	check(game.station["delivered"] == 1 and game.station["order_serial"] > order["id"], "fulfilled city creates subsequent contract")
-	check(game.can_research("precision"), "deterministic blueprint")
-	var before_research = game.credits
-	game.research_blueprint("precision")
-	check(game.unlocked_blueprints.has("precision") and game.credits == before_research - game.research_price("precision"), "research spends credits and unlocks")
+	check(game.station["development"] == 1, "commercial contracts do not advance development")
+	check(not game.can_research("precision"), "research requires actual capital presence")
+
 
 func industrial_campaign(seed_value: int):
 	# Use public player actions: purchase land, transfer real supplies, make a module,
@@ -563,6 +569,93 @@ func cargo_logistics_test():
 	loaded.cancel_shipment(loaded.shipments[0]["id"])
 	check(loaded.shipments.is_empty() and loaded.stock("wood") == own_wood + 4 and loaded.cargo_used() == load_before, "cancel releases manifest into hold")
 
+func city_development_test():
+	var game = new_game(36, true)
+	check(game.station["id"] == Development.CAPITAL and game.world.nodes[Development.CAPITAL]["pos"] == Vector2(3, 1) and game.outposts.is_empty(), "actual center capital and no player-controlled cities")
+	for city in game.world_stations.values():
+		var path = Development.route(city)
+		check(path.size() == 3 and city["development"] == 1, "independent three-stage development route")
+		for stage in path:
+			for item in stage["needs"]:
+				check(Data.ITEMS.has(item) and stage["needs"][item] > 0, "valid development requirements")
+			for product in stage["unlock"]:
+				check(CityEconomy.WORKSHOPS.has(product), "new industry has executable recipe")
+	var cap = game.station
+	var project = game.city_development(cap["id"])
+	var id = game.development_request_id(cap["id"], "structure")
+	var plan = game.plan_contract(cap["id"], id)
+	check(plan["jobs"] > 0 and plan["can_queue"] and game.contract(cap["id"], id).get("development_project", false), "project integrates with real manufacturing plan")
+	check(game.queue_contract(cap["id"], id) and not game.queue_contract(cap["id"], id), "project queue is finite and cannot duplicate")
+	# Produce one batch through the normal recipe runner and donate at the physical site.
+	var assembly = module_uid(game, "assembly")
+	var result = game.run_jobs(assembly, game.inventory, 0, 1)
+	check(result["count"] == 1 and game.stock("structure") == 1, "real manufactured building material")
+	var money = game.credits
+	check(not game.contribute_development("goal", "structure", 1), "remote delivery forbidden")
+	check(game.contribute_development(cap["id"], "structure", 1) and game.stock("structure") == 0 and game.credits == money, "partial physical contribution consumes goods without credit reward")
+	check(cap["development"] == 1 and cap["development_progress"]["structure"] == 1 and game.contract(cap["id"], id)["qty"] == 2, "partial progress stable and no early level")
+	check(not game.contribute_development(cap["id"], "structure", 1), "no free donation")
+	var save = "user://tf12_development_%d.save" % Time.get_ticks_usec()
+	check(game.save_campaign(save), "save partial infrastructure")
+	var loaded = new_game(77, true)
+	check(loaded.load_campaign(save) and loaded.station["development_progress"]["structure"] == 1 and loaded.contract(cap["id"], id)["qty"] == 2, "partial development and planning persist")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(save))
+	var before_population = cap["population"]
+	var rep_before = game.rep
+	# Remaining resource amounts are test fixtures, then public delivery methods.
+	for item in project["needs"]:
+		var qty = game.development_remaining(cap["id"], item)
+		game.inventory[item] = qty
+		check(game.contribute_development(cap["id"], item, qty), "deliver remaining development resource")
+	check(cap["development"] == 2 and cap["population"] > before_population and cap["products"].has("board") and game.credits == money and game.rep == rep_before + 2, "complete stage unlocks actual industry, population and reputation, no payment")
+	check(game.contract(cap["id"], id).is_empty() and cap["development_progress"].is_empty() and game.city_development(cap["id"])["name"] != project["name"], "next stage has unique requirements")
+	cap["market"]["conductor"] = 5
+	cap["market"]["polymer"] = 5
+	cap["market"]["board"] = 0
+	cap["market"]["power"] = 30
+	CityEconomy.consume_and_produce(cap)
+	check(cap["market"]["board"] > 0 and cap["market"]["polymer"] < 5, "unlocked autonomous industry produces from actual input")
+	# Every stage only advances once and no donation is accepted when fully developed.
+	for _i in range(2):
+		var next = game.city_development(cap["id"])
+		for item in next["needs"]:
+			var qty = game.development_remaining(cap["id"], item)
+			game.inventory[item] = qty
+			game.contribute_development(cap["id"], item, qty)
+	check(cap["development"] == 4 and cap["development_completed"].size() == 3 and game.city_development(cap["id"]).is_empty(), "final development milestone")
+	check(not game.contribute_development(cap["id"], "structure", 1), "no donations beyond final stage")
+	check(game.research_duration("precision") == 1, "advanced capital accelerates research")
+
+func capital_research_test():
+	var game = new_game(36, true)
+	var cash = game.credits
+	var steel = game.stock("steel")
+	var polymer = game.stock("polymer")
+	check(game.can_research("precision"), "capital can initiate early research")
+	game.research_blueprint("precision")
+	check(game.credits == cash - 28 and game.stock("steel") == steel - 1 and game.stock("polymer") == polymer - 1, "research consumes actual delivered materials and funds")
+	check(not game.unlocked_blueprints.has("precision") and game.research_project["remaining"] == 3 and not game.can_research("bio"), "timed single research project")
+	var saved = "user://tf12_research_%d.save" % Time.get_ticks_usec()
+	check(game.save_campaign(saved), "save in-progress research")
+	var restored = new_game(77, true)
+	check(restored.load_campaign(saved) and restored.research_project == game.research_project, "research project restores")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(saved))
+	var route = -1
+	for i in range(game.routes.size()):
+		if game.can_depart(i):
+			route = i
+			break
+	check(route >= 0, "actual capital departure safe")
+	if route >= 0:
+		game.depart(route)
+		game.run_to_station()
+		while not game.research_project.is_empty() and game.phase == "station" and not game.next_weather()["fatal"]:
+			game.wait_station()
+		check(game.unlocked_blueprints.has("precision") and game.research_project.is_empty(), "research progresses during real travel and waiting")
+		check(not game.can_research("bio"), "remote research initiation rejected")
+	# Paid research material cannot be used to bypass capital-level technology gate.
+	check(not restored.can_research("bio"), "saved in-progress project still prevents duplicate")
+
 func archive_test():
 	var path = "user://tf08_test_%d.cfg" % Time.get_ticks_usec()
 	var game = State.new(path)
@@ -586,8 +679,10 @@ func _initialize():
 	contract_lifecycle_test()
 	multilevel_test()
 	cargo_logistics_test()
+	city_development_test()
+	capital_research_test()
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.11 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.12 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

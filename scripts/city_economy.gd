@@ -1,5 +1,6 @@
 extends RefCounted
 ## NPC cities own their market inventory, treasury and repeating contracts.
+const Development = preload("res://scripts/city_development.gd")
 const Data = preload("res://scripts/game_data.gd")
 const MARKET_LIMIT = 40
 const PULSE = 3
@@ -15,6 +16,7 @@ const PROFILES = {
 	"工业城市": {"label": "工业城邦", "products": ["polymer", "glass"], "demand": ["structure", "battery", "ration"]},
 	"起点": {"label": "铁路港城邦", "products": ["steel", "water"], "demand": ["structure", "repair", "insulation"]},
 	"区域终点": {"label": "新生枢纽城邦", "products": ["steel", "conductor"], "demand": ["structure", "insulation", "repair"]},
+	"首府": {"label": "联邦首府", "products": ["water", "conductor"], "demand": ["structure", "repair", "insulation"]},
 }
 # Abstract NPC workshops, using finite local inputs. These are not player recipes.
 const WORKSHOPS = {
@@ -27,6 +29,11 @@ const WORKSHOPS = {
 	"fuel_pack": {"input": {"refined_fuel": 2, "steel": 1}, "qty": 1, "power": 1},
 	"polymer": {"input": {"plastic_scrap": 1}, "qty": 1, "power": 1},
 	"glass": {"input": {"quartz": 1}, "qty": 1, "power": 1},
+	"repair": {"input": {"steel": 1, "conductor": 1}, "qty": 1, "power": 2},
+	"structure": {"input": {"steel": 2, "polymer": 1}, "qty": 1, "power": 2},
+	"insulation": {"input": {"polymer": 2, "glass": 1}, "qty": 1, "power": 2},
+	"battery": {"input": {"cell": 1, "conductor": 1, "polymer": 1}, "qty": 1, "power": 2},
+	"medkit": {"input": {"biomass": 2, "water": 1, "polymer": 1}, "qty": 1, "power": 2},
 }
 
 static func initialize(city: Dictionary, ordinal: int):
@@ -37,7 +44,6 @@ static func initialize(city: Dictionary, ordinal: int):
 	city["population"] = 80 + ordinal * 4
 	city["development"] = 1
 	city["delivered"] = 0
-	city["construction_bonus"] = 0
 	city["treasury"] = 240 + ordinal * 5
 	city["order_serial"] = 0
 	city["contracts"] = []
@@ -47,6 +53,7 @@ static func initialize(city: Dictionary, ordinal: int):
 	city["order_done"] = true
 	city["next_order"] = 0
 	city["land_price"] = 45 + ordinal % 4 * 5
+	Development.initialize(city)
 	# Suppliers and buyers have different opening inventories.
 	for id in city["products"]:
 		city["market"][id] = maxi(3, int(city["market"].get(id, 0)))
@@ -54,7 +61,7 @@ static func initialize(city: Dictionary, ordinal: int):
 		city["market"][id] = 0
 	issue_order(city, 0)
 
-const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "urgent": "紧急补给", "supply": "长期供应", "construction": "城邦建设", "relief": "救援物资"}
+const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "urgent": "紧急补给", "supply": "长期供应", "construction": "建材采购", "relief": "救援物资"}
 
 static func sync_summary(city: Dictionary):
 	city["order"] = {}
@@ -133,21 +140,25 @@ static func consume_and_produce(city: Dictionary):
 	var market: Dictionary = city["market"]
 	# Underground extraction and a small local grid are the NPC economy's sources.
 	for id in city["raw"]:
-		if int(market[id]) < 18:
-			market[id] = mini(18, int(market[id]) + int(city["development"]))
+		var local_limit = 18 + (int(city["development"]) - 1) * 4
+		if int(market[id]) < local_limit:
+			market[id] = mini(local_limit, int(market[id]) + int(city["development"]))
 	# Background merchant purchases supply a small city budget, not player resources.
 	city["treasury"] = mini(1500, int(city["treasury"]) + 12 + 3 * int(city["development"]))
-	market["power"] = mini(100, int(market["power"]) + 8)
+	market["power"] = mini(100, int(market["power"]) + 8 + (int(city["development"]) - 1) * 2)
 	for product in city["products"]:
 		var spec = WORKSHOPS[product]
-		if int(market[product]) + int(spec["qty"]) > 18 or int(market["power"]) < int(spec["power"]):
-			continue
-		var fits = true
-		for id in spec["input"]:
-			if int(market[id]) < int(spec["input"][id]):
-				fits = false
+		# At higher tiers existing industry gains throughput without free output.
+		for _batch in range(int(city["development"])):
+			if int(market[product]) + int(spec["qty"]) > 18 + (int(city["development"]) - 1) * 4 or int(market["power"]) < int(spec["power"]):
 				break
-		if fits:
+			var fits = true
+			for id in spec["input"]:
+				if int(market[id]) < int(spec["input"][id]):
+					fits = false
+					break
+			if not fits:
+				break
 			for id in spec["input"]:
 				market[id] -= int(spec["input"][id])
 			market["power"] -= int(spec["power"])
@@ -172,10 +183,7 @@ static func fulfill(city: Dictionary, tick: int, order: Dictionary):
 	city["treasury"] -= int(order["pay"])
 	city["market"][order["item"]] = mini(MARKET_LIMIT, int(city["market"][order["item"]]) + int(order["qty"]))
 	city["delivered"] += 1
-	if order["kind"] == "construction":
-		city["construction_bonus"] += 1
-	city["development"] = mini(4, 1 + int(city["delivered"]) / 3 + int(city["construction_bonus"]))
-	city["population"] += 6 if order["kind"] == "relief" else 3
+	## Paid commercial deliveries do not advance a city development milestone.
 	order["remaining"] -= 1
 	if int(order["remaining"]) > 0:
 		order["deadline"] = tick + 14
