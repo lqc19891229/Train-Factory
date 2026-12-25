@@ -2,6 +2,8 @@ extends Control
 const Data = preload("res://scripts/game_data.gd")
 const RunState = preload("res://scripts/run_state.gd")
 const TrainView = preload("res://scripts/train_view.gd")
+const WorldMapView = preload("res://scripts/world_map_view.gd")
+const Weather = preload("res://scripts/weather.gd")
 const CarriageGrid = preload("res://scripts/carriage_grid.gd")
 const BG = Color("#101920")
 const PANEL = Color("#1a252e")
@@ -25,7 +27,9 @@ var footer: Label
 var scrolls: Array[ScrollContainer] = []
 var selected_car_uid: int = -1
 var selected_module_uid: int = -1
-var center_mode = "module"
+var center_mode = "map"
+var map_preview = 0
+var selected_station_id = "start"
 var left_mode = "station"
 var module_build_id = "material"
 var carriage_build_id = "standard"
@@ -177,7 +181,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.6  /  冻雨纪元", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.7  /  冻雨纪元", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -189,7 +193,7 @@ func build_ui():
 	var body = hbox(root, 10)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	left_content = create_column(body, "01  站点 / 路线", 290.0, 1.0)
-	center_content = create_column(body, "02  车厢 / 模块", 510.0, 1.75)
+	center_content = create_column(body, "02  铁路地图 / 车厢", 510.0, 1.75)
 	right_content = create_column(body, "03  市场 / 蓝图", 315.0, 1.12)
 	var log_panel = PanelContainer.new()
 	log_panel.add_theme_stylebox_override("panel", box_style(Color("#151e25"), STROKE, 6, 7))
@@ -207,6 +211,7 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
+	var was_initial_draft = game.initial_draft
 	if method == "select_car":
 		select_car(int(args[0]))
 		return
@@ -221,6 +226,13 @@ func action(method: String, args: Array):
 		center_mode = str(args[0])
 		refresh()
 		return
+	if method == "map_preview":
+		map_preview = clampi(map_preview + int(args[0]), 0, 8)
+		refresh()
+		return
+	if method == "map_node":
+		select_map_node(str(args[0]))
+		return
 	if method == "deselect_module":
 		selected_module_uid = -1
 		refresh()
@@ -229,13 +241,15 @@ func action(method: String, args: Array):
 	if method == "start":
 		selected_car_uid = -1
 		selected_module_uid = -1
-		center_mode = "module"
+		center_mode = "map"
+		map_preview = 0
+		selected_station_id = "start"
 		left_mode = "station"
 		module_build_id = "material"
 		carriage_build_id = "standard"
 	elif method == "choose_blueprint" and Data.MODULES.has(args[0]):
 		module_build_id = str(args[0])
-		center_mode = "build"
+		center_mode = "map" if was_initial_draft else "build"
 	elif method == "build_module" and int(result) > 0:
 		selected_module_uid = int(result)
 		center_mode = "module"
@@ -244,7 +258,12 @@ func action(method: String, args: Array):
 		if game.modules.has(selected_module_uid) and game.modules[selected_module_uid]["car_uid"] != -1:
 			selected_module_uid = -1
 		center_mode = "module"
+	if method == "depart" and game.phase == "travel":
+		selected_station_id = game.destination["id"]
+		map_preview = 0
+		center_mode = "map"
 	if before == "travel" and game.phase == "station":
+		selected_station_id = game.station["id"]
 		left_mode = "goal" if game.final_station() else "station"
 	refresh(before != game.phase or method in ["start", "fulfill", "choose_blueprint", "build_module", "build_car", "uninstall_module"])
 
@@ -332,7 +351,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "远征结算"
-	header_sub.text = "V0.6  ·  冻雨纪元 / %s" % phase_text
+	header_sub.text = "V0.7  ·  冻雨纪元 / %s" % phase_text
 	header_stats.text = "%dC  ·  电力 %d/%d  ·  健康 %d%%  ·  %s %d/%d" % [
 		game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.stage_name(), game.legs, RunState.MAX_LEGS]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
@@ -382,6 +401,7 @@ func render_goal(parent: Node):
 	progress.show_percentage = false
 	progress.custom_minimum_size.y = 8
 	goal.add_child(progress)
+	label(goal, "距目标至少 %d 段铁路 · 可绕行和返回，航段预算有限" % game.world.hops_to_goal(game.station["id"]), 12, MUTED)
 	for id in Data.REBUILD_NEEDS:
 		var needed = int(Data.REBUILD_NEEDS[id])
 		var held = game.stock(id)
@@ -405,7 +425,7 @@ func render_weather(parent: Node):
 		button(row, "等待1回合", "wait_station")
 		button(row, "除冰 · 2电力", "deice", [], game.stock("power") >= 2 and (game.wetness > 0 or game.icing > 0))
 	else:
-		label(box, "剩余牵引保留 %d 电力 · 供暖优先于工业" % game.remaining, 12, GOLD)
+		label(box, "剩余牵引保留 %d 电力 · 供暖优先于工业" % game.remaining_traction(), 12, GOLD)
 
 func render_left():
 	if game.phase == "station":
@@ -424,7 +444,7 @@ func render_left():
 	elif game.phase == "travel":
 		var travel = card(left_content, ACCENT)
 		label(travel, game.destination["name"], 22)
-		label(travel, "剩余 %d / %d 回合 · 牵引每回合1电力" % [game.remaining, game.distance], 15, GOLD)
+		label(travel, "剩余 %d / %d 回合 · 冰潮牵引加倍" % [game.remaining, game.distance], 15, GOLD)
 		var bar = ProgressBar.new()
 		bar.max_value = game.distance
 		bar.value = game.distance - game.remaining
@@ -435,8 +455,11 @@ func render_left():
 		button(travel, "推进 1 回合", "step", [], true, true)
 		button(travel, "连续行驶至下一站", "run_to_station", [], true)
 		var order = game.destination["order"]
-		label(travel, "目的地订单：%s ×%d" % [Data.item_name(order["item"]), order["qty"]], 16, ACCENT)
-		label(travel, "当前持有 %d  /  交付奖励 %dC +%d 声望" % [game.stock(order["item"]), order["pay"], order["rep"]], 14, MUTED)
+		if order.is_empty() or game.destination["order_done"]:
+			label(travel, "目的地无待交付订单", 15, MUTED)
+		else:
+			label(travel, "目的地订单：%s ×%d" % [Data.item_name(order["item"]), order["qty"]], 16, ACCENT)
+			label(travel, "当前持有 %d  /  交付奖励 %dC +%d 声望" % [game.stock(order["item"]), order["pay"], order["rep"]], 14, MUTED)
 		render_goal(left_content)
 		render_inventory()
 	else:
@@ -490,13 +513,13 @@ func render_routes():
 		var route_card = card(left_content, STROKE)
 		label(route_card, "%s · %s" % [route["label"], target["name"]], 16)
 		var order = target["order"]
-		label(route_card, "需求：%s ×%d  /  奖励 %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 14, ACCENT)
+		label(route_card, "无待交付订单" if target["order_done"] else "需求：%s ×%d  /  奖励 %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 14, ACCENT)
 		var deposits: Array[String] = []
 		for id in target["deposits"]:
 			deposits.append(Data.item_name(id))
 		label(route_card, "资源：%s\n行驶 %d 回合 · 牵引电力 %d" % ["、".join(deposits), route["ticks"], game.route_cost(i)], 13, MUTED)
 		var forecast = game.forecast_route(i)
-		label(route_card, "最低 %d°C · 冰潮 %d 回合 · 到站 %s" % [forecast["low"], forecast["frozen"], forecast["arrival"]], 13, BAD if forecast["frozen"] > 0 else ACCENT)
+		label(route_card, "最低 %d°C · 降雨 %d · 冰潮 %d 回合 · 到站 %s" % [forecast["low"], forecast["rain"], forecast["frozen"], forecast["arrival"]], 13, BAD if forecast["frozen"] > 0 else ACCENT)
 		label(route_card, " → ".join(forecast["phases"]), 11, MUTED)
 		if int(route.get("overhead", 0)) > 0:
 			label(route_card, "长途绕行：启程额外消耗2电力，拥有更长生产窗口。", 12, GOLD)
@@ -521,7 +544,64 @@ func render_inventory():
 			item_color = GOLD
 		label(grid, "%s  %d" % [Data.item_name(id), amount], 14, item_color)
 
+func select_map_node(id: String):
+	if game.world.nodes.has(id):
+		selected_station_id = id
+		refresh()
+
+func render_world_map():
+	var box = card(center_content, ACCENT)
+	var row = hbox(box)
+	label(row, "区域铁路网 · %d 个聚落" % game.world.nodes.size(), 17, ACCENT)
+	spacer(row)
+	button(row, "−", "map_preview", [-1], map_preview > 0)
+	label(row, "现在" if map_preview == 0 else "+%d 回合" % map_preview, 15, GOLD)
+	button(row, "+", "map_preview", [1], map_preview < 8)
+	label(box, "冰雨自西向东移动；雨后的区域依次骤冷、冰封、解冻。预报不推进时间。", 13, MUTED)
+	var map_view = WorldMapView.new()
+	map_view.setup(game, map_preview, selected_station_id, selected_font)
+	map_view.node_selected.connect(Callable(self, "select_map_node"), CONNECT_DEFERRED)
+	box.add_child(map_view)
+	var legend = hbox(box, 8)
+	for entry in [["平静", "#253730"], ["降雨", "#326c9b"], ["骤冷", "#826139"], ["冰潮", "#48698b"], ["解冻", "#346665"]]:
+		var key = hbox(legend, 3)
+		var swatch = ColorRect.new()
+		swatch.color = Color(entry[1])
+		swatch.custom_minimum_size = Vector2(13, 13)
+		key.add_child(swatch)
+		label(key, entry[0], 12, TEXT)
+	var target = game.world_stations[selected_station_id]
+	var weather = Weather.at(target, game.clock + map_preview)
+	label(box, target["name"] + "  ·  " + target["kind"], 18, GOLD)
+	label(box, "时钟 %d：%s  %d°C · 至终点至少 %d 段" % [game.clock + map_preview, weather["name"], weather["outside"], game.world.hops_to_goal(selected_station_id)], 14, ACCENT)
+	var deposits: Array[String] = []
+	for id in target["deposits"]:
+		deposits.append("%s ×%d" % [Data.item_name(id), target["deposits"][id]])
+	label(box, "剩余资源：" + "、".join(deposits), 13, MUTED)
+	var order = target["order"]
+	label(box, "无待交付订单" if target["order_done"] else "订单：%s ×%d · %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 14, TEXT)
+	if game.phase == "station":
+		if selected_station_id == game.station["id"]:
+			label(box, "列车当前停靠站", 14, GOLD)
+		else:
+			var direct = false
+			for i in range(game.routes.size()):
+				if game.routes[i]["station"]["id"] == selected_station_id:
+					direct = true
+					var forecast = game.forecast_route(i)
+					label(box, "现在出发：%d 回合 · %d 电力 · 降雨 %d · 冰潮 %d" % [game.routes[i]["ticks"], forecast["traction"], forecast["rain"], forecast["frozen"]], 14, GOLD)
+					label(box, " → ".join(forecast["phases"]), 12, MUTED)
+					button(box, "驶向此站（按当前时钟）", "depart", [i], game.can_depart(i), true)
+			if not direct:
+				label(box, "非直连站点，需经中途铁路或先选择初始蓝图。", 13, MUTED)
+
 func render_center():
+	var navigation = hbox(center_content)
+	button(navigation, "铁路地图", "center_mode", ["map"], true, center_mode == "map")
+	button(navigation, "车厢管理", "center_mode", ["module"], true, center_mode != "map")
+	if center_mode == "map":
+		render_world_map()
+		return
 	var crew_card = card(center_content)
 	var top = hbox(crew_card)
 	label(top, "工人：%d / %d  ·  车厢 %d / %d" % [game.allocated(), game.crew, game.cars.size(), RunState.MAX_CARS], 16)
@@ -759,6 +839,9 @@ func render_right():
 		label(flight, "无线电交易预报", 20, ACCENT)
 		var order = game.destination["order"]
 		label(flight, "%s 的订单" % game.destination["name"], 17)
+		if order.is_empty() or game.destination["order_done"]:
+			label(flight, "无待交付订单，可补给与交易。", 15, MUTED)
+			return
 		label(flight, "%s ×%d" % [Data.item_name(order["item"]), order["qty"]], 21, GOLD)
 		label(flight, "交付奖励 %dC / %d 声望" % [order["pay"], order["rep"]], 15)
 		var held = game.stock(order["item"])
@@ -820,7 +903,7 @@ func render_right():
 		button(fuel_row, "+%d · %dC" % [qty, price], "buy", ["power", qty], game.credits >= price and int(game.station["market"].get("power", 0)) >= qty and game.stock("power") + qty <= game.power_capacity())
 	label(fuel_card, "本站电力库存 %d · 燃料用于车载发电" % int(game.station["market"].get("power", 0)), 13, MUTED)
 	var market = card(right_content)
-	label(market, "购入 / 出售价格", 13, MUTED)
+	label(market, "购入 / 出售价格 · 冰潮提高生存与燃料价格", 13, MUTED)
 	group_picker(market, market_kind, true)
 	for id in RESOURCE_IDS[market_kind]:
 		var offer_stock = int(game.station["market"].get(id, 0))
