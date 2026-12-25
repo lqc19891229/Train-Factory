@@ -47,7 +47,7 @@ static func service(game) -> int:
 static func suggestion(game, plan: Dictionary) -> Dictionary:
 	var target: String = plan["target"] if int(plan["onboard"]) > 0 else plan["source"]
 	var here: String = game.destination["id"] if game.phase == "travel" else game.station["id"]
-	var result = {"target": target, "distance": Planner.distance(game.world, here, target) + (game.remaining if game.phase == "travel" else 0), "route": -1}
+	var result = {"target": target, "distance": Planner.distance(game.world, here, target, game.engine_mode) + (game.remaining if game.phase == "travel" else 0), "route": -1}
 	if here == target or game.phase != "station":
 		return result
 	var best = 999
@@ -55,7 +55,7 @@ static func suggestion(game, plan: Dictionary) -> Dictionary:
 		if not game.forecast_route(i)["safe"]:
 			continue
 		var route = game.routes[i]
-		var ticks = int(route["ticks"]) + Planner.distance(game.world, route["station"]["id"], target)
+		var ticks = game.route_duration(i) + Planner.distance(game.world, route["station"]["id"], target, game.engine_mode)
 		if ticks < best:
 			best = ticks
 			result["route"] = i
