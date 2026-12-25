@@ -1,4 +1,5 @@
 extends Control
+const EngineCore = preload("res://scripts/perpetual_engine.gd")
 const Data = preload("res://scripts/game_data.gd")
 const RunState = preload("res://scripts/run_state.gd")
 const TrainView = preload("res://scripts/train_view.gd")
@@ -196,7 +197,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.12  /  城邦发展", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.13  /  零号引擎", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -432,8 +433,8 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.12  ·  城邦发展 / %s" % phase_text
-	header_stats.text = "%dC · 电力%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
+	header_sub.text = "V0.13  ·  零号引擎 / %s" % phase_text
+	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
 		scene_title = "驶向 %s  |  %d/%d 行驶回合" % [game.destination["name"], game.distance - game.remaining, game.distance]
@@ -512,7 +513,7 @@ func render_weather(parent: Node):
 		if weather["phase"] == Weather.WARNING:
 			button(box, "查看撤离线路", "left_mode", ["routes"], true, true)
 	else:
-		label(box, "剩余牵引保留 %d 电力 · 供暖优先于工业" % game.remaining_traction(), 12, GOLD)
+		label(box, "剩余行程牵引耗能 %d · 引擎直接供给" % game.remaining_traction(), 12, GOLD)
 
 func render_left():
 	if game.phase == "station":
@@ -538,7 +539,8 @@ func render_left():
 		bar.show_percentage = false
 		bar.custom_minimum_size.y = 13
 		travel.add_child(bar)
-		label(travel, "每回合先发电、供暖，再工业生产。低温降低工人产能；牵引电力始终保留。", 14, MUTED)
+		label(travel, "永动引擎优先供给牵引及供暖，余量用于工业或储电。低温降低产能。", 14, MUTED)
+		button(travel, "引擎配电", "center_mode", ["energy"])
 		button(travel, "推进 1 回合", "step", [], true, true)
 		button(travel, "连续行驶至下一站", "run_to_station", [], true)
 		var order = game.destination["order"]
@@ -597,7 +599,8 @@ func render_station():
 	button(left_content, "查看前方路线", "left_mode", ["routes"], true, true)
 
 func render_routes():
-	section(left_content, "前方路线")
+	section(left_content, "前方路线 · " + EngineCore.MODES[game.engine_mode]["name"])
+	button(left_content, "切换牵引模式", "center_mode", ["energy"])
 	if game.visited.size() > 1:
 		var previous = game.visited[game.visited.size() - 2]
 		label(left_content, "%s → %s → ?" % [previous, game.station["name"]], 12, MUTED)
@@ -611,7 +614,7 @@ func render_routes():
 		var deposits: Array[String] = []
 		for id in target["deposits"]:
 			deposits.append(Data.item_name(id))
-		label(route_card, "资源：%s\n行驶 %d 回合 · 牵引电力 %d" % ["、".join(deposits), route["ticks"], game.route_cost(i)], 13, MUTED)
+		label(route_card, "资源：%s\n行驶 %d 回合 · 牵引耗能 %d" % ["、".join(deposits), game.route_duration(i), game.route_cost(i)], 13, MUTED)
 		var forecast = game.forecast_route(i)
 		label(route_card, "安全通行 · 到站 %s · 最低 %d°C" % [forecast["arrival"], forecast["low"]] if forecast["safe"] else "封锁 · 第 %d 回合触及致命冰雨" % forecast["first_fatal"], 13, ACCENT if forecast["safe"] else BAD)
 		label(route_card, " → ".join(forecast["phases"]), 11, MUTED)
@@ -619,8 +622,6 @@ func render_routes():
 			label(route_card, "长途绕行：启程额外消耗2电力，拥有更长生产窗口。", 12, GOLD)
 		var enabled = game.can_depart(i)
 		button(route_card, "驶向此站" if forecast["safe"] else "冰雨封锁", "depart", [i], enabled, true)
-		if game.stock("power") < game.route_cost(i):
-			label(route_card, "牵引电力不足，请在右侧市场补给。", 13, BAD)
 
 func render_inventory():
 	section(left_content, "库存")
@@ -705,7 +706,7 @@ func render_world_map():
 				if game.routes[i]["station"]["id"] == selected_station_id:
 					direct = true
 					var forecast = game.forecast_route(i)
-					label(box, "现在出发：%d 回合 · %d 电力 · %s" % [game.routes[i]["ticks"], forecast["traction"], "安全" if forecast["safe"] else "第%d回合进入致命区" % forecast["first_fatal"]], 14, ACCENT if forecast["safe"] else BAD)
+					label(box, "现在出发：%d 回合 · %d 电力 · %s" % [game.route_duration(i), forecast["traction"], "安全" if forecast["safe"] else "第%d回合进入致命区" % forecast["first_fatal"]], 14, ACCENT if forecast["safe"] else BAD)
 					label(box, " → ".join(forecast["phases"]), 12, MUTED)
 					button(box, "驶向此站（按当前时钟）" if forecast["safe"] else "冰雨封锁", "depart", [i], game.can_depart(i), true)
 			if not direct:
@@ -721,6 +722,10 @@ func render_center():
 	button(management, "车厢管理", "center_mode", ["module"], true, center_mode in ["module", "car", "build"])
 	button(management, "地下据点", "open_base", [game.station["id"]], true, center_mode == "base")
 	button(management, "首府科研", "center_mode", ["research"], true, center_mode == "research")
+	button(management, "引擎配电", "center_mode", ["energy"], true, center_mode == "energy")
+	if center_mode == "energy":
+		render_energy()
+		return
 	if center_mode == "development":
 		render_development()
 		return
@@ -795,7 +800,7 @@ func render_center():
 	# Compact production order across the whole train, including other carriages.
 	var queue = card(center_content)
 	label(queue, "生产执行顺序", 16, ACCENT)
-	label(queue, "先发电，再供暖，最后工业生产；各类设备按车头到车尾、车厢内从左到右结算。", 13, MUTED)
+	label(queue, "引擎供给牵引后按配额供暖和生产；同类设备按车头到车尾、车厢内从左到右结算。", 13, MUTED)
 	var order: Array = []
 	for role_name in ["generator", "heater", "production", "insulation", "storage", "icebreaker"]:
 		for uid in game.production_order():
@@ -812,6 +817,43 @@ func render_center():
 		var recipe = game.recipe_for(uid)
 		label(line, "%s · %d人" % [recipe["name"], module["workers"]] if not recipe.is_empty() else module["last"], 13, MUTED)
 		button(line, "查看", "select_module", [uid], true, uid == selected_module_uid)
+
+func render_energy():
+	var panel = card(center_content, ACCENT)
+	label(panel, "零号永动引擎", 22, GOLD)
+	label(panel, "冰雨摧毁了地表电网，零号是唯一能够无限运转的能源核心。它无法复制，也无法无限提高瞬时输出。", 14, MUTED)
+	label(panel, "额定输出 %d / 回合   ·   蓄电 %d/%d" % [game.engine_output(), game.stock("power"), game.power_capacity()], 18, ACCENT)
+	var bar = ProgressBar.new()
+	bar.max_value = game.power_capacity()
+	bar.value = game.stock("power")
+	panel.add_child(bar)
+	label(panel, "牵引模式（仅停车时可切换）", 16)
+	for id in EngineCore.MODES:
+		var mode = EngineCore.MODES[id]
+		var row = hbox(panel)
+		button(row, ("● " if game.engine_mode == id else "") + mode["name"], "set_engine_mode", [id], game.phase == "station", game.engine_mode == id)
+		label(row, "%.2f×速度 · 牵引 %d/回合" % [mode["speed"], EngineCore.traction(id, game.unlocked_techs)], 13, MUTED)
+	if game.phase == "station":
+		for i in range(game.routes.size()):
+			var forecast = game.forecast_route(i)
+			label(panel, "%s · %d回合 · %s" % [game.routes[i]["station"]["name"], game.route_duration(i), "安全" if forecast["safe"] else "第%d回合触及冰雨" % forecast["first_fatal"]], 13, ACCENT if forecast["safe"] else BAD)
+	var budget = card(center_content)
+	label(budget, "功率分配", 17, GOLD)
+	for entry in [["供暖上限", game.heat_budget, "adjust_heat_budget"], ["工业上限", game.industry_limit, "adjust_industry_limit"]]:
+		var row = hbox(budget)
+		label(row, "%s：%d" % [entry[0], entry[1]], 15)
+		spacer(row)
+		button(row, "−", entry[2], [-1], game.phase != "ended" and entry[1] > 0)
+		button(row, "+", entry[2], [1], game.phase != "ended" and entry[1] < game.engine_output())
+	var draw = int(game.travel_schedule[game.distance - game.remaining]["cost"]) if game.phase == "travel" else game.traction_draw()
+	label(budget, "行驶时牵引 %d · 若供暖用满，工业最多 %d/回合；停靠时工业暂停。" % [draw, maxi(0, mini(game.industry_limit, game.engine_output() - draw - game.heat_budget))], 14, ACCENT)
+	label(budget, "实际顺序：牵引 → 供暖 → 工业 → 蓄电。未用完的供暖配额可转给工业；超出储电容量的输出弃用，蓄电不能突破引擎配电功率。", 13, MUTED)
+	if not game.last_tick.is_empty():
+		var last = game.last_tick
+		label(budget, "上一回合：牵引%d / 供暖%d / 工业%d / 蓄电变化%+d / 弃用%d" % [last["traction"], last["heated"], last["industry"], last["buffer_delta"], last["wasted"]], 14, ACCENT)
+	button(center_content, "首府引擎技术研发", "center_mode", ["research"])
+	if game.phase == "station":
+		button(center_content, "返回路线选择", "left_mode", ["routes"])
 
 func render_module_details():
 	if not game.modules.has(selected_module_uid):
@@ -844,7 +886,7 @@ func render_module_details():
 	if role in ["heater", "insulation", "storage", "icebreaker"]:
 		label(box, module["last"], 14, ACCENT)
 		if role == "heater":
-			label(box, "低于12°C时自动消耗1电力供暖；优先保留牵引。", 13, MUTED)
+			label(box, "低于12°C时自动消耗1电力供暖；受供暖功率配额限制。", 13, MUTED)
 		elif role == "insulation":
 			label(box, "每台减少本车散热；不占用工人。", 13, MUTED)
 		elif role == "icebreaker":
@@ -918,7 +960,7 @@ func render_material_plans(parent: Node, uid: int):
 	var forecast = "下回合预计执行 %d / %d 次" % [count, workers]
 	if count > 0:
 		forecast += " · " + game.material_usage_text(recipe, preview["uses"])
-	label(parent, forecast + "\n（含天气、发电、供暖、上游供耗及牵引保留；停靠时按首条线路预估）", 13, MUTED if count == workers or workers == 0 else GOLD)
+	label(parent, forecast + "\n（含天气、引擎、供暖、上游供耗及引擎功率配额；停靠时按首条安全线路预估）", 13, MUTED if count == workers or workers == 0 else GOLD)
 
 func render_cost(parent: Node, cost: Dictionary):
 	var funds_ok = game.credits >= int(cost["credits"])
@@ -938,7 +980,8 @@ func render_cost(parent: Node, cost: Dictionary):
 func render_module_construction():
 	var panel = card(center_content, GOLD)
 	label(panel, "已解锁模块 · 可重复制造", 17, GOLD)
-	var ids = game.unlocked_blueprints
+	var ids = game.unlocked_blueprints.duplicate()
+	ids.erase("generator")
 	if ids.is_empty():
 		label(panel, "在右栏解锁新的模块蓝图。", 14, MUTED)
 		return
@@ -1011,12 +1054,12 @@ func render_right():
 	button(right_content, "全城邦合同终端", "center_mode", ["orders"])
 	section(right_content, "货物交易")
 	var fuel_card = card(right_content, ACCENT)
+	label(fuel_card, "本城地下电网 %d/100 · 已接收 %d" % [game.station["market"]["power"], game.station.get("power_received", 0)], 15, GOLD)
+	label(fuel_card, "列车蓄电 %d/%d · 可无偿补充城邦电网，帮助当地作坊生产。" % [game.stock("power"), game.power_capacity()], 13, MUTED)
 	var fuel_row = hbox(fuel_card)
-	label(fuel_row, "电力 %d/%d" % [game.stock("power"), game.power_capacity()], 15, GOLD)
-	for qty in [1, 10]:
-		var price = game.trade_quote("power", qty, true)
-		button(fuel_row, "+%d · %dC" % [qty, price], "buy", ["power", qty], game.can_buy("power", qty))
-	label(fuel_card, "本站电力库存 %d · 燃料用于车载发电" % int(game.station["market"].get("power", 0)), 13, MUTED)
+	for qty in [5, 10, 20]:
+		button(fuel_row, "供电 %d" % qty, "supply_city_power", [qty], game.can_supply_city_power(qty))
+	button(fuel_card, "引擎配电", "center_mode", ["energy"])
 	var market = card(right_content)
 	label(market, "城邦资金 %dC · 库存与产业影响价格" % game.station["treasury"], 13, MUTED)
 	group_picker(market, market_kind, true)
@@ -1338,8 +1381,8 @@ func render_research():
 		label(panel, spec["name"], 16, GOLD)
 		label(panel, spec["desc"], 13, MUTED)
 		research_requirements(panel, id)
-		label(panel, "需对应制造许可及2点声望", 12, MUTED)
-		button(panel, "已研究" if game.unlocked_techs.has(id) else "启动节能工艺科研", "research_blueprint", [id], game.can_research(id))
+		label(panel, "需2点声望" if spec["module"] == "locomotive" else "需对应制造许可及2点声望", 12, MUTED)
+		button(panel, "已研究" if game.unlocked_techs.has(id) else "启动科研", "research_blueprint", [id], game.can_research(id))
 
 func base_city_changed(index: int, ids: Array):
 	selected_base_city = str(ids[index])
