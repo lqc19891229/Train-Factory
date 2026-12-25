@@ -719,6 +719,108 @@ func archive_test():
 	check(loaded.unlocked_blueprints.has("recovery"), "alternate origin")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
+func industrial_economy_v14_test():
+	var game = new_game(36, true)
+	var cap = game.station
+	var before = CityEconomy.requirements(cap)
+	# Level progression must unlock new real industrial input demand, not
+	# inject those inputs into population consumption as well.
+	var original_civil = cap["demand"].duplicate()
+	var stage = game.city_development(cap["id"])
+	for item in stage["needs"]:
+		game.inventory[item] = int(stage["needs"][item])
+		check(game.contribute_development(cap["id"], item, int(stage["needs"][item])), "industrial development delivery")
+	var after = CityEconomy.requirements(cap)
+	check(cap["development"] == 2 and cap["products"].has("board") and cap["demand"] == original_civil, "city develops autonomously without double-counting workshop inputs")
+	check(int(after["polymer"]["industrial"]) > int(before.get("polymer", {}).get("industrial", 0)) and after["polymer"]["civil"] == 0, "board factory creates genuine polymer demand")
+	# Controlled shortage: the workshop should fail, then produce from the imported input.
+	cap["raw"] = []
+	cap["products"] = ["board"]
+	cap["market"]["polymer"] = 0
+	cap["market"]["conductor"] = 5
+	cap["market"]["board"] = 0
+	cap["market"]["power"] = 30
+	CityEconomy.consume_and_produce(cap)
+	check(cap["last_industry"]["board"]["missing"].get("polymer", 0) == 1 and cap["market"]["board"] == 0, "real input bottleneck reported")
+	cap["contracts"].clear()
+	cap["order_serial"] = 1
+	cap["ordinal"] = 0
+	cap["next_order"] = 0
+	cap["treasury"] = 1000
+	CityEconomy.issue_order(cap, game.clock)
+	var order = cap["contracts"][0]
+	check(order["kind"] == "input" and order["item"] == "polymer" and order["qty"] > 1, "shortage generates matching industrial import contract")
+	var oid = order["id"]
+	game.accept_contract(cap["id"], oid)
+	game.inventory["polymer"] = int(order["qty"])
+	var total_pay = int(order["pay"])
+	var total_qty = int(order["qty"])
+	var escrow = CityEconomy.reserved(cap)
+	var credits = game.credits
+	var reputation = game.rep
+	var part = CityEconomy.payment_for(order, 1)
+	game.fulfill(oid, 1)
+	check(game.credits == credits + part and CityEconomy.outstanding(order) == total_qty - 1 and game.rep == reputation and game.trade_delivered == 0, "partial settlement pays real goods without full reputation")
+	check(CityEconomy.reserved(cap) == escrow - part and game.market_available(cap["id"], "polymer") == 0 and not game.can_buy("polymer", 1), "unpaid escrow decreases; anti-buyback")
+	var plan = game.plan_contract(cap["id"], oid)
+	check(plan["target"] == total_qty - 1 and plan["pay"] == total_pay - part, "plan uses remaining quantity and payment")
+	# Persist partial deliveries, escrow, and actual cash statistics.
+	var path = "user://tf14_partial_%d.save" % Time.get_ticks_usec()
+	check(game.save_campaign(path), "save partial contract")
+	var restored = new_game(77, true)
+	check(restored.load_campaign(path) and restored.business["contract_income"] == part and restored.contract(cap["id"], oid)["delivered_qty"] == 1 and CityEconomy.reserved(restored.station) == escrow - part, "partial contract round trip")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	for _i in range(total_qty - 1):
+		game.fulfill(oid, 1)
+	check(game.credits == credits + total_pay and game.business["contract_income"] == total_pay and game.business["completed"] == 1 and game.business["units"] == total_qty and game.rep == reputation + int(order["rep"]), "exact cumulative payments and once-only completion reward")
+	check(game.contract(cap["id"], oid).is_empty() and CityEconomy.reserved(cap) == escrow - total_pay, "escrow fully released")
+	check(cap["market"]["polymer"] == total_qty, "all imported material physically available")
+	CityEconomy.consume_and_produce(cap)
+	check(cap["market"]["board"] > 0 and cap["market"]["polymer"] < total_qty and cap["last_industry"]["board"]["output"] > 0, "imports close NPC production loop")
+	# Standalone stock planning uses the same real queue and power budget.
+	var stock_game = new_game(36)
+	stock_game.inventory["structure"] = 0
+	stock_game.inventory["steel"] = 4
+	stock_game.inventory["polymer"] = 2
+	stock_game.industry_limit = 0
+	var stock_plan = stock_game.plan_stock("structure", 2)
+	check(stock_plan["power_blocked"] and int(stock_plan["target"]) == 2, "power bottleneck predicted for stock production")
+	stock_game.industry_limit = 12
+	stock_plan = stock_game.plan_stock("structure", 2)
+	check(not stock_plan["power_blocked"] and stock_game.queue_stock("structure", 2) and not stock_game.queue_stock("structure", 2), "standalone queue accepted once")
+	var u = module_uid(stock_game, "assembly")
+	var weather = {"phase": 0, "name": "平静", "outside": 10, "rain": false, "freeze": false, "thaw": false}
+	# Use the actual production tick, including queue consumption.
+	stock_game.apply_tick(weather, true, 0, stock_game.traction_draw())
+	stock_game.apply_tick(weather, true, 0, stock_game.traction_draw())
+	check(stock_game.stock("structure") == 2 and stock_game.modules[u]["queue"].is_empty(), "stock queue completes precisely and enters standby")
+	stock_game.inventory["steel"] = 0
+	stock_game.inventory["polymer"] = 0
+	stock_game.inventory["scrap"] = 0
+	stock_game.inventory["iron_ore"] = 0
+	stock_game.inventory["plastic_scrap"] = 0
+	stock_game.inventory["crude"] = 0
+	var purchase_plan = stock_game.plan_stock("structure", 5)
+	var quoted = 0
+	for source in purchase_plan["procurement"]["sources"]:
+		check(source["qty"] > 0 and source["qty"] <= stock_game.market_available(source["city"], source["item"]), "procurement uses actual available inventory")
+		check(source["cost"] == stock_game.market_quote(source["city"], source["item"], source["qty"], true), "procurement matches marginal purchase price")
+		quoted += int(source["cost"])
+	check(not purchase_plan["missing"].is_empty() and quoted == purchase_plan["procurement"]["cash"], "quotation totals remain consistent")
+	# Queues tied to expired commercial contracts must not silently continue.
+	var expiring = new_game(36)
+	var expired_order = expiring.station["contracts"][0]
+	expiring.accept_contract("start", expired_order["id"])
+	check(expiring.queue_contract("start", expired_order["id"]), "expiry fixture enqueued")
+	expiring.clock = int(expired_order["deadline"]) + 1
+	expiring.advance_economy()
+	var leftovers = false
+	for module in expiring.modules.values():
+		for task in module.get("queue", []):
+			if task["key"] == "start:" + str(expired_order["id"]) + ":1":
+				leftovers = true
+	check(not leftovers and expiring.business["expired"] == 1, "expiry cleans linked queue and records loss once")
+
 func _initialize():
 	catalog_test()
 	weather_test()
@@ -727,6 +829,7 @@ func _initialize():
 	world_test()
 	mechanics_test()
 	engine_test()
+	industrial_economy_v14_test()
 	heat_and_alternatives()
 	economy_test()
 	contract_lifecycle_test()
@@ -737,5 +840,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.13 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.14 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
