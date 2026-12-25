@@ -1,6 +1,7 @@
 extends RefCounted
 ## NPC cities own their market inventory, treasury and repeating contracts.
 const Development = preload("res://scripts/city_development.gd")
+const Regions = preload("res://scripts/regions.gd")
 const Data = preload("res://scripts/game_data.gd")
 const MARKET_LIMIT = 40
 const PULSE = 3
@@ -38,6 +39,7 @@ const WORKSHOPS = {
 
 static func initialize(city: Dictionary, ordinal: int):
 	var profile = PROFILES.get(city["kind"], PROFILES["贸易站"])
+	Regions.assign(city)
 	city["city_type"] = profile["label"]
 	city["products"] = profile["products"].duplicate()
 	city["demand"] = profile["demand"].duplicate()
@@ -86,13 +88,21 @@ static func find(city: Dictionary, id: int) -> Dictionary:
 
 ## Demand comes from autonomous workshops plus the city's profile consumption.
 ## Targets are buffers, not free goods or additional consumption.
+static func production_limit(city: Dictionary, item: String) -> int:
+	return 18 + (int(city["development"]) - 1) * 4 + (4 if Regions.matches(city, item, Data.ITEMS) else 0)
+
+static func batch_capacity(city: Dictionary, item: String) -> int:
+	# Developed specialist cities process one extra batch of their own industry.
+	var level = int(city["development"])
+	return level + (1 if level >= 2 and Regions.matches(city, item, Data.ITEMS) else 0)
+
 static func requirements(city: Dictionary) -> Dictionary:
 	var result = {}
 	var level = int(city["development"])
 	for product in city["products"]:
 		var spec = WORKSHOPS[product]
-		var space = maxi(0, 18 + (level - 1) * 4 - int(city["market"].get(product, 0)))
-		var batches = mini(level, floori(float(space) / int(spec["qty"])))
+		var space = maxi(0, production_limit(city, product) - int(city["market"].get(product, 0)))
+		var batches = mini(batch_capacity(city, product), floori(float(space) / int(spec["qty"])))
 		if batches == 0:
 			continue
 		for item in spec["input"]:
@@ -216,9 +226,9 @@ static func consume_and_produce(city: Dictionary):
 	var report = {}
 	# Underground extraction and a small local grid are the NPC economy's sources.
 	for id in city["raw"]:
-		var local_limit = 18 + (int(city["development"]) - 1) * 4
+		var local_limit = production_limit(city, id)
 		if int(market[id]) < local_limit:
-			market[id] = mini(local_limit, int(market[id]) + int(city["development"]))
+			market[id] = mini(local_limit, int(market[id]) + int(city["development"]) + (1 if Regions.matches(city, id, Data.ITEMS) else 0))
 	# Background merchant purchases supply a small city budget, not player resources.
 	city["treasury"] = mini(1500, int(city["treasury"]) + 12 + 3 * int(city["development"]))
 	# Conventional underground generators have limited capacity and consume fuel.
@@ -238,8 +248,8 @@ static func consume_and_produce(city: Dictionary):
 		var row = {"batches": 0, "output": 0, "missing": {}, "power_short": false, "full": false}
 		report[product] = row
 		# At higher tiers existing industry gains throughput without free output.
-		for _batch in range(int(city["development"])):
-			if int(market[product]) + int(spec["qty"]) > 18 + (int(city["development"]) - 1) * 4:
+		for _batch in range(batch_capacity(city, product)):
+			if int(market[product]) + int(spec["qty"]) > production_limit(city, product):
 				row["full"] = true
 				break
 			if int(market["power"]) < int(spec["power"]):

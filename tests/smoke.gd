@@ -3,6 +3,8 @@ const Development = preload("res://scripts/city_development.gd")
 const CityEconomy = preload("res://scripts/city_economy.gd")
 const Data = preload("res://scripts/game_data.gd")
 const State = preload("res://scripts/run_state.gd")
+const Regions = preload("res://scripts/regions.gd")
+const Rail = preload("res://scripts/rail_planner.gd")
 const Weather = preload("res://scripts/weather.gd")
 var failures = 0
 
@@ -821,6 +823,103 @@ func industrial_economy_v14_test():
 				leftovers = true
 	check(not leftovers and expiring.business["expired"] == 1, "expiry cleans linked queue and records loss once")
 
+func regional_network_v15_test():
+	var game = new_game(36)
+	var specialties = {}
+	var zones = {}
+	for city in game.world_stations.values():
+		specialties[city["specialty"]] = true
+		zones[city["region"]] = true
+	check(specialties.size() == 6 and zones.size() == 5, "all industry sectors and five regions guaranteed")
+	var mine = game.world_stations["1A"]
+	check(mine["kind"] == "矿业站" and mine["specialty"] == "metal", "western mine identity")
+	mine["development"] = 2
+	mine["market"]["steel"] = 0
+	mine["market"]["iron_ore"] = 20
+	mine["market"]["coal"] = 20
+	mine["market"]["power"] = 30
+	check(CityEconomy.batch_capacity(mine, "steel") == 3 and CityEconomy.requirements(mine)["iron_ore"]["industrial"] == 3, "specialist capacity reflected in true input need")
+	CityEconomy.consume_and_produce(mine)
+	check(mine["last_industry"]["steel"]["batches"] == 3 and mine["market"]["steel"] == 3, "specialist actual extra batch")
+	var plan = game.rail_plan("goal")
+	check(plan["found"] and int(plan["eta"]) > 0 and plan["actions"].size() > 1, "weather-safe multi-hop rail plan")
+	if plan["found"]:
+		var here = game.station["id"]
+		var tick = game.clock
+		for action in plan["actions"]:
+			check(action["from"] == here and action["departure"] == tick, "itinerary chronological")
+			if action["kind"] == "wait":
+				check(not Weather.at(game.world_stations[here], tick + 1)["fatal"], "safe waiting only")
+			else:
+				var link = {}
+				for edge in game.world.adjacent(here):
+					if edge["id"] == action["to"]:
+						link = edge
+				check(not link.is_empty(), "actual railway edge")
+				if not link.is_empty():
+					var schedule = Rail.schedule(game.world_stations[here], game.world_stations[action["to"]], link["ticks"], game.engine_mode, game.unlocked_techs, tick, game.world.front_offset)
+					check(schedule.size() == int(action["arrival"]) - tick, "forecast duration matches schedule")
+					for step in schedule:
+						check(step["impact"].is_empty(), "planned leg never bypasses lethal ice rain")
+			tick = int(action["arrival"])
+			here = action["to"]
+		check(here == "goal" and tick - game.clock == plan["eta"], "itinerary reaches target with accurate ETA")
+	# Execute one actual recommendation, not teleportation.
+	var first = game.rail_plan("goal")
+	if first["found"]:
+		var old_clock = game.clock
+		check(game.follow_rail_plan("goal"), "one safe rail action executes")
+		if game.phase == "travel":
+			game.run_to_station()
+		check(game.phase == "station" and game.station["id"] == first["actions"][0]["to"] and game.clock > old_clock, "real navigation advances time and arrives at first action only")
+	var blocked = new_game(36)
+	for t in range(Weather.CYCLE):
+		if Weather.at(blocked.station, t)["fatal"]:
+			blocked.clock = t
+			check(not blocked.rail_plan("goal")["found"] and not blocked.follow_rail_plan("goal"), "cannot plan an escape from active lethal weather")
+			break
+
+func market_logistics_v15_test():
+	var game = new_game(36)
+	var target = game.routes[0]["station"]["id"]
+	check(game.can_depart(0), "market shipment route is real and safe")
+	# Controlled market fixtures, then all transport via public game actions.
+	game.station["contracts"].clear()
+	CityEconomy.sync_summary(game.station)
+	game.station["market"]["wood"] = 10
+	var ordinary = game.stock("wood")
+	var credits = game.credits
+	check(game.create_shipment("start", target, "wood", 4, "market", "market", 1, 100), "market-to-market plan needs no owned base")
+	var shipment = game.shipments[0]
+	game.service_logistics()
+	check(shipment["onboard"] == 0 and game.credits == credits, "strict buy ceiling blocks spending")
+	game.set_shipment_prices(shipment["id"], 100, 100)
+	var cost = game.trade_quote("wood", 4, true)
+	game.service_logistics()
+	check(shipment["onboard"] == 4 and shipment["spent"] == cost and game.credits == credits - cost and game.stock("wood") == ordinary and game.station["market"]["wood"] == 6, "market purchase uses actual money, inventory and isolated cargo")
+	var path = "user://tf15_freight_%d.save" % Time.get_ticks_usec()
+	check(game.save_campaign(path), "save commercial consignment")
+	var restored = new_game(77)
+	check(restored.load_campaign(path) and restored.shipments == game.shipments and restored.business["purchases"] == cost, "market manifest and price thresholds persisted")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	game.depart(0)
+	game.run_to_station()
+	check(game.phase == "station" and game.station["id"] == target and shipment["onboard"] == 4 and shipment["earned"] == 0, "strict floor prevents automatic sale")
+	game.station["market"]["wood"] = CityEconomy.MARKET_LIMIT - 2
+	game.station["treasury"] = 800
+	game.set_shipment_prices(shipment["id"], 100, 1)
+	var payment = game.trade_quote("wood", 2, false)
+	game.service_logistics()
+	check(shipment["onboard"] == 2 and shipment["delivered"] == 2 and game.credits == credits - cost + payment and shipment["earned"] == payment and game.stock("wood") == ordinary, "partial market sale respects capacity, settlement and manifest")
+	game.station["market"]["wood"] -= 2
+	game.service_logistics()
+	check(shipment["onboard"] == 0 and shipment["delivered"] == 4 and shipment["trips"] == 1 and game.business["sales"] == shipment["earned"], "commercial cycle completed without duplication")
+	check(not game.can_create_shipment("start", target, "wood", 4, "market", "market", 100, 1), "duplicate endpoint plan rejected")
+	check(not game.can_create_shipment("start", target, "wood", 4, "base", "market", 0, 1), "missing base endpoint rejected")
+	check(game.buy_outpost() and game.can_create_shipment("start", target, "wood", 4, "market", "base", 100, 0), "mixed market and base logistics")
+	for opportunity in game.trade_opportunities("wood"):
+		check(opportunity["margin"] == opportunity["sell"] - opportunity["buy"] and opportunity["margin"] > 0 and opportunity["qty"] <= game.market_available(opportunity["source"], "wood"), "market opportunities use physical stock and positive spread")
+
 func _initialize():
 	catalog_test()
 	weather_test()
@@ -830,6 +929,8 @@ func _initialize():
 	mechanics_test()
 	engine_test()
 	industrial_economy_v14_test()
+	regional_network_v15_test()
+	market_logistics_v15_test()
 	heat_and_alternatives()
 	economy_test()
 	contract_lifecycle_test()
@@ -840,5 +941,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.14 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.15 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

@@ -1,5 +1,6 @@
 extends RefCounted
 ## A persistent, seeded, undirected railway network.
+const Regions = preload("res://scripts/regions.gd")
 var nodes: Dictionary = {}
 var edges: Array = []
 var front_offset = 0
@@ -11,7 +12,7 @@ func generate(rng: RandomNumberGenerator, templates: Array):
 	_add_node("start", Vector2(0, 1), -1)
 	for x in range(1, 6):
 		for y in range(3):
-			_add_node("%d%s" % [x, ["A", "B", "C"][y]], Vector2(x, y), rng.randi_range(0, templates.size() - 1))
+			_add_node("%d%s" % [x, ["A", "B", "C"][y]], Vector2(x, y), Regions.template(x, y, rng.randi_range(0, templates.size() - 1)))
 	_add_node("goal", Vector2(6, 1), -1)
 	for y in range(3):
 		_link("start", _id(1, y), rng.randi_range(2, 3))

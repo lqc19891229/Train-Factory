@@ -7,15 +7,17 @@ const Data = preload("res://scripts/game_data.gd")
 const Weather = preload("res://scripts/weather.gd")
 const BASE_POWER_CAPACITY = 80
 const EngineCore = preload("res://scripts/perpetual_engine.gd")
+const RailPlanner = preload("res://scripts/rail_planner.gd")
+const Regions = preload("res://scripts/regions.gd")
 const WorldMap = preload("res://scripts/world_map.gd")
 const CityEconomy = preload("res://scripts/city_economy.gd")
 const Planner = preload("res://scripts/production_planner.gd")
 const Queue = preload("res://scripts/production_queue.gd")
 const Outpost = preload("res://scripts/outpost.gd")
-const SAVE_PATH = "user://train_factory_v14_campaign.save"
+const SAVE_PATH = "user://train_factory_v15_campaign.save"
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v14.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v15.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -65,6 +67,8 @@ var research_project: Dictionary = {}
 var engine_mode = "normal"
 var heat_budget = 2
 var industry_limit = 12
+var rail_cache = {}
+var rail_cache_context = ""
 
 
 func _init(file_path: String = ARCHIVE_PATH):
@@ -90,6 +94,8 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	else:
 		rng.seed = seed_override
 	origin_id = origin if origin_unlocked(origin) else "standard"
+	rail_cache.clear()
+	rail_cache_context = ""
 	inventory.clear()
 	for id in Data.ITEMS:
 		inventory[id] = 0
@@ -197,16 +203,33 @@ func cargo_used() -> int:
 func cargo_free() -> int:
 	return maxi(0, cargo_capacity() - cargo_used())
 
-func can_create_shipment(source: String, target: String, item: String, qty: int) -> bool:
-	return Logistics.can_create(self, source, target, item, qty)
+func can_create_shipment(source: String, target: String, item: String, qty: int, source_kind: String = "base", target_kind: String = "base", max_buy: int = 0, min_sell: int = 0) -> bool:
+	return Logistics.can_create(self, source, target, item, qty, source_kind, target_kind, max_buy, min_sell)
 
-func create_shipment(source: String, target: String, item: String, qty: int) -> bool:
-	if not can_create_shipment(source, target, item, qty):
+func create_shipment(source: String, target: String, item: String, qty: int, source_kind: String = "base", target_kind: String = "base", max_buy: int = 0, min_sell: int = 0) -> bool:
+	if not can_create_shipment(source, target, item, qty, source_kind, target_kind, max_buy, min_sell):
 		return false
-	shipments.append({"id": next_shipment_id, "source": source, "target": target, "item": item, "qty": qty, "onboard": 0, "delivered": 0, "enabled": true})
+	shipments.append({"id": next_shipment_id, "source": source, "target": target, "item": item, "qty": qty, "source_kind": source_kind, "target_kind": target_kind, "max_buy": max_buy, "min_sell": min_sell, "onboard": 0, "delivered": 0, "spent": 0, "earned": 0, "trips": 0, "status": "待装货", "enabled": true})
 	next_shipment_id += 1
 	record("建立循环物流计划：%s → %s，%s ×%d" % [world_stations[source]["name"], world_stations[target]["name"], Data.item_name(item), qty])
 	return true
+
+func shipment_source_available(city: String, kind: String, item: String) -> int:
+	return Logistics.source_available(self, city, kind, item)
+
+func shipment_target_space(city: String, kind: String, item: String) -> int:
+	return Logistics.target_space(self, city, kind, item)
+
+func set_shipment_prices(id: int, max_buy: int, min_sell: int):
+	if phase == "ended":
+		return
+	for plan in shipments:
+		if plan["id"] == id:
+			if plan["source_kind"] == "market":
+				plan["max_buy"] = clampi(max_buy, 1, 100)
+			if plan["target_kind"] == "market":
+				plan["min_sell"] = clampi(min_sell, 1, 100)
+			return
 
 func service_logistics():
 	if phase == "station" and not current_weather().get("fatal", false):
@@ -679,37 +702,33 @@ func gather_rate() -> int:
 
 func route_schedule(index: int, departure_tick: int = -1) -> Array:
 	var route = routes[index]
-	var target = route["station"]
-	var ticks = route_duration(index)
-	var pos: Vector2 = station["pos"]
-	var schedule = []
-	var departure = clock if departure_tick < 0 else departure_tick
-	for t in range(1, ticks + 1):
-		var fraction = float(t) / ticks
-		var bias = roundi(lerpf(float(station.get("bias", 0)), float(target.get("bias", 0)), fraction))
-		var weather = Weather.at_position(pos.lerp(target["pos"], fraction), departure + t, bias, world.front_offset)
-		var impact = {}
-		var impact_pos = Vector2.ZERO
-		if t == 1:
-			var departure_weather = Weather.at(station, departure)
-			if departure_weather["fatal"]:
-				impact = departure_weather
-				impact_pos = pos
-		# Subdivide a travel tick to avoid skipping a narrow lethal corridor.
-		var samples = maxi(8, ceili(8.0 * float(route["ticks"]) / ticks))
-		for sub in range(1, samples + 1):
-			if not impact.is_empty():
-				break
-			var sub_fraction = (float(t - 1) + float(sub) / samples) / ticks
-			var sample = pos.lerp(target["pos"], sub_fraction)
-			var sample_bias = roundi(lerpf(float(station.get("bias", 0)), float(target.get("bias", 0)), sub_fraction))
-			var sample_weather = Weather.at_position(sample, departure + t, sample_bias, world.front_offset)
-			if sample_weather["fatal"]:
-				impact = sample_weather
-				impact_pos = sample
-				break
-		schedule.append({"weather": weather, "cost": traction_draw(), "impact": impact, "impact_pos": impact_pos})
-	return schedule
+	return RailPlanner.schedule(station, route["station"], int(route["ticks"]), engine_mode, unlocked_techs, clock if departure_tick < 0 else departure_tick, world.front_offset)
+
+func rail_plan(target: String) -> Dictionary:
+	# Topology and forecast are deterministic; cache only the current navigation context.
+	var context = str([clock, phase, station["id"], destination.get("id", ""), remaining, engine_mode])
+	if context != rail_cache_context:
+		rail_cache_context = context
+		rail_cache.clear()
+	if not rail_cache.has(target):
+		rail_cache[target] = RailPlanner.search(self, target)
+	return rail_cache[target]
+
+func follow_rail_plan(target: String) -> bool:
+	if phase != "station":
+		return false
+	var plan = rail_plan(target)
+	if not plan["found"] or plan["actions"].is_empty():
+		return false
+	if plan["actions"][0]["kind"] == "wait":
+		if next_weather()["fatal"]:
+			return false
+		wait_station()
+		return true
+	if int(plan["route"]) >= 0 and can_depart(plan["route"]):
+		depart(plan["route"])
+		return true
+	return false
 
 func forecast_route(index: int, departure_tick: int = -1) -> Dictionary:
 	var low = 999
@@ -1155,6 +1174,37 @@ func generate_routes():
 		routes.append({"station": target, "ticks": link["ticks"], "overhead": 0, "label": route_label})
 	routes.sort_custom(func(a, b): return a["station"]["pos"].x > b["station"]["pos"].x)
 
+func trade_opportunities(item: String, desired: int = 5) -> Array:
+	var result = []
+	if not Data.ITEMS.has(item) or item == "power" or desired <= 0:
+		return result
+	# Market snapshots, not reservations. Only positive gross spreads shown.
+	for source in world_stations:
+		var available = mini(desired, market_available(source, item))
+		if available <= 0:
+			continue
+		for target in world_stations:
+			if source == target:
+				continue
+			var city = world_stations[target]
+			var qty = mini(available, CityEconomy.MARKET_LIMIT - int(city["market"][item]))
+			var funds = int(city["treasury"]) - CityEconomy.reserved(city)
+			while qty > 0 and market_quote(target, item, qty, false) > funds:
+				qty -= 1
+			if qty <= 0:
+				continue
+			var buy_cost = market_quote(source, item, qty, true)
+			var sell_value = market_quote(target, item, qty, false)
+			if sell_value <= buy_cost:
+				continue
+			var ticks = Planner.distance(world, source, target, engine_mode)
+			result.append({"source": source, "target": target, "item": item, "qty": qty, "buy": buy_cost, "sell": sell_value, "margin": sell_value - buy_cost,
+				"max_buy": buy_cost - market_quote(source, item, qty - 1, true),
+				"min_sell": sell_value - market_quote(target, item, qty - 1, false),
+				"ticks": ticks, "score": float(sell_value - buy_cost) / maxi(1, ticks)})
+	result.sort_custom(func(a,b): return a["score"] > b["score"] if a["score"] != b["score"] else a["margin"] > b["margin"])
+	return result.slice(0, 8)
+
 func market_unit_for(city: Dictionary, id: String, amount: int, needs: Dictionary = {}) -> int:
 	if id == "power":
 		return 1
@@ -1422,7 +1472,7 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 14, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 15, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1439,14 +1489,14 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 
 func load_campaign(path: String = SAVE_PATH) -> bool:
 	if not FileAccess.file_exists(path):
-		record("没有 V0.14 经营存档。")
+		record("没有 V0.15 经营存档。")
 		return false
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data = file.get_var(false)
 	file.close()
-	if not data is Dictionary or data.get("version") != 14 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
+	if not data is Dictionary or data.get("version") != 15 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
 		record("存档不兼容或已损坏。")
 		return false
 	for key in SAVE_FIELDS:
@@ -1455,6 +1505,8 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 			return false
 	for key in SAVE_FIELDS:
 		set(key, data[key])
+	rail_cache.clear()
+	rail_cache_context = ""
 	world.nodes = data["nodes"]
 	world.edges = data["edges"]
 	world.front_offset = int(data["front_offset"])
@@ -1480,7 +1532,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	draft.clear()
 	initial_draft = false
 	generate_routes()
-	record("已读取 V0.14 经营存档。")
+	record("已读取 V0.15 经营存档。")
 	return true
 
 func end(success: bool, reason: String):
