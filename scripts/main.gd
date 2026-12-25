@@ -26,8 +26,13 @@ var scrolls: Array[ScrollContainer] = []
 var selected_car_uid: int = -1
 var selected_module_uid: int = -1
 var center_mode = "module"
-var module_build_id = "recycler"
+var left_mode = "station"
+var module_build_id = "material"
 var carriage_build_id = "standard"
+var inventory_kind = 1
+var market_kind = 0
+const RESOURCE_GROUPS = ["金属工业", "电子工业", "能源工业", "化学工业", "生存工业"]
+const RESOURCE_IDS = [Data.INDUSTRIES["metal"], Data.INDUSTRIES["electronics"], Data.INDUSTRIES["energy"], Data.INDUSTRIES["chemical"], Data.INDUSTRIES["survival"]]
 
 func _ready():
 	build_theme()
@@ -172,7 +177,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.4  /  工业贸易远征", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.6  /  冻雨纪元", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -208,6 +213,10 @@ func action(method: String, args: Array):
 	if method == "select_module":
 		select_module(int(args[0]))
 		return
+	if method == "left_mode":
+		left_mode = str(args[0])
+		refresh(true)
+		return
 	if method == "center_mode":
 		center_mode = str(args[0])
 		refresh()
@@ -221,9 +230,10 @@ func action(method: String, args: Array):
 		selected_car_uid = -1
 		selected_module_uid = -1
 		center_mode = "module"
-		module_build_id = "recycler"
+		left_mode = "station"
+		module_build_id = "material"
 		carriage_build_id = "standard"
-	elif method == "choose_blueprint":
+	elif method == "choose_blueprint" and Data.MODULES.has(args[0]):
 		module_build_id = str(args[0])
 		center_mode = "build"
 	elif method == "build_module" and int(result) > 0:
@@ -234,6 +244,8 @@ func action(method: String, args: Array):
 		if game.modules.has(selected_module_uid) and game.modules[selected_module_uid]["car_uid"] != -1:
 			selected_module_uid = -1
 		center_mode = "module"
+	if before == "travel" and game.phase == "station":
+		left_mode = "goal" if game.final_station() else "station"
 	refresh(before != game.phase or method in ["start", "fulfill", "choose_blueprint", "build_module", "build_car", "uninstall_module"])
 
 func select_car(uid: int):
@@ -320,15 +332,15 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "远征结算"
-	header_sub.text = "TRAIN FACTORY V0.4  /  %s" % phase_text
-	header_stats.text = "信用点 %dC      燃料 %d      工人 %d/%d      声望 %d/%d      航段 %d/%d" % [
-		game.credits, game.stock("fuel"), game.allocated(), game.crew, game.rep, RunState.GOAL_REP, game.legs, RunState.MAX_LEGS]
+	header_sub.text = "V0.6  ·  冻雨纪元 / %s" % phase_text
+	header_stats.text = "%dC  ·  电力 %d/%d  ·  健康 %d%%  ·  %s %d/%d" % [
+		game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.stage_name(), game.legs, RunState.MAX_LEGS]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
 		scene_title = "驶向 %s  |  %d/%d 行驶回合" % [game.destination["name"], game.distance - game.remaining, game.distance]
 	elif game.phase == "ended":
 		scene_title = game.last_order + "  /  " + game.end_reason
-	train.update_train(game.cars, game.phase == "travel", scene_title, selected_font)
+	train.update_train(game.cars, game.phase == "travel", scene_title, selected_font, game.current_weather(), game.icing)
 	render_left()
 	render_center()
 	render_right()
@@ -342,7 +354,67 @@ func restore_scrolls(values: Array):
 	for i in range(mini(values.size(), scrolls.size())):
 		scrolls[i].scroll_vertical = int(values[i])
 
+func group_picker(parent: Node, selected: int, market: bool):
+	var picker = OptionButton.new()
+	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for title in RESOURCE_GROUPS:
+		picker.add_item(title)
+	picker.select(selected)
+	picker.item_selected.connect(Callable(self, "resource_group_changed").bind(market))
+	parent.add_child(picker)
+
+func resource_group_changed(index: int, market: bool):
+	if index < 0 or index >= RESOURCE_GROUPS.size():
+		return
+	if market:
+		market_kind = index
+	else:
+		inventory_kind = index
+	refresh()
+
+func render_goal(parent: Node):
+	var goal = card(parent, GOLD)
+	label(goal, "区域重建 · " + game.stage_name(), 17, GOLD)
+	label(goal, "第 %d 航段 / %d · 新生铁路枢纽" % [game.legs, RunState.MAX_LEGS], 13, MUTED)
+	var progress = ProgressBar.new()
+	progress.max_value = RunState.MAX_LEGS
+	progress.value = game.legs
+	progress.show_percentage = false
+	progress.custom_minimum_size.y = 8
+	goal.add_child(progress)
+	for id in Data.REBUILD_NEEDS:
+		var needed = int(Data.REBUILD_NEEDS[id])
+		var held = game.stock(id)
+		label(goal, "%s  %d/%d" % [Data.item_name(id), held, needed], 14, ACCENT if held >= needed else GOLD)
+	if game.final_station():
+		button(goal, "交付重建清单 · 完成远征", "finish_rebuild", [], game.can_rebuild(), true)
+	else:
+		label(goal, "保留物资，到达终点后一次交付。普通订单提供信用点与蓝图。", 13, MUTED)
+
+func render_weather(parent: Node):
+	var weather = game.current_weather()
+	var next = game.next_weather()
+	var box = card(parent, BAD if weather["freeze"] else ACCENT)
+	label(box, "冻雨气象 · 时钟 %d" % game.clock, 17, ACCENT)
+	label(box, "%s  %d°C  →  %s %d°C" % [weather["name"], weather["outside"], next["name"], next["outside"]], 14, GOLD)
+	label(box, "车体积水 %d/4 · 结冰 %d/6 · 乘员 %d%%" % [game.wetness, game.icing, game.crew_health], 13, MUTED)
+	if not game.last_tick.is_empty():
+		label(box, "上回合：发电 +%d / 供暖 -%d / 工业 -%d" % [game.last_tick["generated"], game.last_tick["heated"], game.last_tick["industry"]], 12, MUTED)
+	if game.phase == "station":
+		var row = hbox(box, 4)
+		button(row, "等待1回合", "wait_station")
+		button(row, "除冰 · 2电力", "deice", [], game.stock("power") >= 2 and (game.wetness > 0 or game.icing > 0))
+	else:
+		label(box, "剩余牵引保留 %d 电力 · 供暖优先于工业" % game.remaining, 12, GOLD)
+
 func render_left():
+	if game.phase == "station":
+		var tabs = hbox(left_content, 4)
+		for tab in [["station", "采集"], ["routes", "路线"], ["goal", "重建"], ["inventory", "库存"]]:
+			var control = button(tabs, tab[1], "left_mode", [tab[0]], true, left_mode == tab[0])
+			control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if game.phase != "ended":
+		render_weather(left_content)
 	if game.phase == "ended":
 		var summary = card(left_content, GOLD)
 		label(summary, game.last_order, 23, GOLD)
@@ -352,68 +424,102 @@ func render_left():
 	elif game.phase == "travel":
 		var travel = card(left_content, ACCENT)
 		label(travel, game.destination["name"], 22)
-		label(travel, "剩余 %d / %d 回合 · 每回合消耗 1 燃料" % [game.remaining, game.distance], 15, GOLD)
+		label(travel, "剩余 %d / %d 回合 · 牵引每回合1电力" % [game.remaining, game.distance], 15, GOLD)
 		var bar = ProgressBar.new()
 		bar.max_value = game.distance
 		bar.value = game.distance - game.remaining
 		bar.show_percentage = false
 		bar.custom_minimum_size.y = 13
 		travel.add_child(bar)
-		label(travel, "每名已分配工人尝试执行一次所选配方；自动替代会优先用标准材料，再尝试备选方案。可在回合间调整。", 14, MUTED)
+		label(travel, "每回合先发电、供暖，再工业生产。低温降低工人产能；牵引电力始终保留。", 14, MUTED)
 		button(travel, "推进 1 回合", "step", [], true, true)
 		button(travel, "连续行驶至下一站", "run_to_station", [], true)
 		var order = game.destination["order"]
 		label(travel, "目的地订单：%s ×%d" % [Data.item_name(order["item"]), order["qty"]], 16, ACCENT)
 		label(travel, "当前持有 %d  /  交付奖励 %dC +%d 声望" % [game.stock(order["item"]), order["pay"], order["rep"]], 14, MUTED)
+		render_goal(left_content)
+		render_inventory()
 	else:
-		var st = card(left_content)
-		label(st, game.station["name"], 21)
-		label(st, game.station["kind"] + "  ·  " + game.station["desc"], 14, MUTED)
-		label(st, "可采集行动  %d 次（每次最多 3 件）" % game.gather_left, 15, GOLD)
-		for id in game.station["deposits"]:
-			var row = hbox(st)
-			label(row, "%s  ×%d" % [Data.item_name(id), game.station["deposits"][id]], 15)
-			button(row, "采集", "collect", [id], game.gather_left > 0 and int(game.station["deposits"][id]) > 0)
-		section(left_content, "前方路线")
-		if game.initial_draft:
-			label(left_content, "先在右侧选择初始模块蓝图。", 14, GOLD)
-		elif not game.draft.is_empty():
-			label(left_content, "订单奖励已获得，请先选择新蓝图再出发。", 14, GOLD)
-		elif game.routes.is_empty():
-			label(left_content, "旅程已到最后一站。请完成订单或结束远征。", 14, GOLD)
-		if game.production_order().size() <= 1 and not game.initial_draft:
-			label(left_content, "建议在中栏制造新模块，放入空格后再出发。", 14, GOLD)
-		for i in range(game.routes.size()):
-			var route = game.routes[i]
-			var target = route["station"]
-			var route_card = card(left_content, STROKE)
-			label(route_card, "%s · %s" % [route["label"], target["name"]], 16)
-			var order = target["order"]
-			label(route_card, "需求：%s ×%d  /  奖励 %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 14, ACCENT)
-			var deposits: Array[String] = []
-			for id in target["deposits"]:
-				deposits.append(Data.item_name(id))
-			label(route_card, "资源：%s\n行驶 %d 回合 · 预计燃料 %d" % ["、".join(deposits), route["ticks"], route["ticks"]], 13, MUTED)
-			var enabled = game.can_depart(i)
-			button(route_card, "驶向此站", "depart", [i], enabled, true)
-			if game.stock("fuel") < int(route["ticks"]):
-				label(route_card, "燃料不足，请在右侧市场购买。", 13, BAD)
-	if game.phase != "ended":
-		section(left_content, "库存")
-		var inventory_card = card(left_content)
-		var grid = GridContainer.new()
-		grid.columns = 2
-		grid.add_theme_constant_override("h_separation", 9)
-		grid.add_theme_constant_override("v_separation", 5)
-		inventory_card.add_child(grid)
-		for id in Data.ITEMS:
-			var amount = game.stock(id)
-			var item_color = TEXT if amount > 0 else MUTED
-			if amount > 0 and Data.ADVANCED_GOODS.has(id):
-				item_color = GOLD
-			label(grid, "%s  %d" % [Data.item_name(id), amount], 14, item_color)
-		if game.phase == "station":
-			button(left_content, "结束本次远征", "end", [false, "列车长选择撤离，本次远征结束。"], true)
+		match left_mode:
+			"routes":
+				render_routes()
+			"goal":
+				render_goal(left_content)
+				button(left_content, "撤离并结算", "end", [false, "列车长选择撤离，本次远征结束。"])
+			"inventory":
+				render_inventory()
+			_:
+				render_station()
+
+func render_station():
+	var st = card(left_content)
+	label(st, game.station["name"], 21)
+	label(st, game.station["kind"] + " · " + str(game.station.get("faction", "铁路联盟")) + "\n" + game.station["desc"], 14, MUTED)
+	if game.initial_draft and game.archive["wins"] > 0:
+		label(st, "档案已解锁新开局方案（重置当前开局）", 13, ACCENT)
+		button(st, "回收先遣", "start", [-1, "salvage"], game.origin_unlocked("salvage") and game.origin_id != "salvage")
+		if game.origin_unlocked("research"):
+			button(st, "科研先遣", "start", [-1, "research"], game.origin_id != "research")
+	label(st, "剩余采集 %d 次 · 下一作业最多 %d 件" % [game.gather_left, game.gather_rate()], 15, GOLD)
+	label(st, "采集推进天气时钟；停靠仍需发电与供暖。", 12, MUTED)
+	if not game.final_station():
+		button(st, "延长停靠 +1 次 · 6C (%d/2)" % game.extra_gather, "extend_stop", [], game.extra_gather < 2 and game.credits >= 6)
+	for id in game.station["deposits"]:
+		var row = hbox(st)
+		var details = vbox(row, 0)
+		details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label(details, "%s ×%d" % [Data.item_name(id), game.station["deposits"][id]], 15)
+		button(row, "采集", "collect", [id], game.gather_left > 0 and int(game.station["deposits"][id]) > 0)
+
+	button(left_content, "查看前方路线", "left_mode", ["routes"], true, true)
+
+func render_routes():
+	section(left_content, "前方路线")
+	if game.visited.size() > 1:
+		var previous = game.visited[game.visited.size() - 2]
+		label(left_content, "%s → %s → ?" % [previous, game.station["name"]], 12, MUTED)
+	if game.initial_draft:
+		label(left_content, "先在右侧选择初始模块蓝图。", 14, GOLD)
+	elif not game.draft.is_empty():
+		label(left_content, "订单奖励已获得，请先选择新蓝图再出发。", 14, GOLD)
+	elif game.routes.is_empty():
+		label(left_content, "已到最终枢纽，切换「重建」交付清单。", 14, GOLD)
+	for i in range(game.routes.size()):
+		var route = game.routes[i]
+		var target = route["station"]
+		var route_card = card(left_content, STROKE)
+		label(route_card, "%s · %s" % [route["label"], target["name"]], 16)
+		var order = target["order"]
+		label(route_card, "需求：%s ×%d  /  奖励 %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 14, ACCENT)
+		var deposits: Array[String] = []
+		for id in target["deposits"]:
+			deposits.append(Data.item_name(id))
+		label(route_card, "资源：%s\n行驶 %d 回合 · 牵引电力 %d" % ["、".join(deposits), route["ticks"], game.route_cost(i)], 13, MUTED)
+		var forecast = game.forecast_route(i)
+		label(route_card, "最低 %d°C · 冰潮 %d 回合 · 到站 %s" % [forecast["low"], forecast["frozen"], forecast["arrival"]], 13, BAD if forecast["frozen"] > 0 else ACCENT)
+		label(route_card, " → ".join(forecast["phases"]), 11, MUTED)
+		if int(route.get("overhead", 0)) > 0:
+			label(route_card, "长途绕行：启程额外消耗2电力，拥有更长生产窗口。", 12, GOLD)
+		var enabled = game.can_depart(i)
+		button(route_card, "驶向此站", "depart", [i], enabled, true)
+		if game.stock("power") < game.route_cost(i):
+			label(route_card, "牵引电力不足，请在右侧市场补给。", 13, BAD)
+
+func render_inventory():
+	section(left_content, "库存")
+	var inventory_card = card(left_content)
+	group_picker(inventory_card, inventory_kind, false)
+	var grid = GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 9)
+	grid.add_theme_constant_override("v_separation", 5)
+	inventory_card.add_child(grid)
+	for id in RESOURCE_IDS[inventory_kind]:
+		var amount = game.stock(id)
+		var item_color = TEXT if amount > 0 else MUTED
+		if amount > 0 and Data.ADVANCED_GOODS.has(id):
+			item_color = GOLD
+		label(grid, "%s  %d" % [Data.item_name(id), amount], 14, item_color)
 
 func render_center():
 	var crew_card = card(center_content)
@@ -433,7 +539,7 @@ func render_center():
 	selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for i in range(game.cars.size()):
 		var vehicle = game.cars[i]
-		selector.add_item("%02d  %s · %d 模块" % [i + 1, Data.CARRIAGES[vehicle["id"]]["name"], game.modules_in_car(vehicle["uid"]).size()])
+		selector.add_item("%02d %s · %.0f°C" % [i + 1, Data.CARRIAGES[vehicle["id"]]["name"], vehicle["temp"]])
 	selector.select(game.car_index(selected_car_uid))
 	selector.item_selected.connect(Callable(self, "car_changed"))
 	title_row.add_child(selector)
@@ -441,7 +547,9 @@ func render_center():
 	button(title_row, "前移", "move_car", [index, -1], game.phase == "station" and index > 0)
 	button(title_row, "后移", "move_car", [index, 1], game.phase == "station" and index < game.cars.size() - 1)
 	var dim: Vector2i = spec["size"]
-	label(box, "俯视布局 · %s 格   |   已占用 %d / %d" % [Data.size_text(dim), game.occupied_cells(selected_car_uid), dim.x * dim.y], 14, MUTED)
+	var temp = float(car["temp"])
+	label(box, "本车 %.1f°C · %s" % [temp, "冻结停产" if temp < -20 else ("低温降效" if temp < 0 else "正常运行")], 16, BAD if temp < 0 else ACCENT)
+	label(box, "俯视布局 · %s 格 | 已占用 %d / %d" % [Data.size_text(dim), game.occupied_cells(selected_car_uid), dim.x * dim.y], 14, MUTED)
 	var grid = CarriageGrid.new()
 	grid.setup(game, selected_car_uid, selected_module_uid, selected_font)
 	grid.module_selected.connect(Callable(self, "select_module"), CONNECT_DEFERRED)
@@ -467,8 +575,12 @@ func render_center():
 	# Compact production order across the whole train, including other carriages.
 	var queue = card(center_content)
 	label(queue, "生产执行顺序", 16, ACCENT)
-	label(queue, "先车头至车尾，再车厢内从左向右；同列从上向下。产物立即进入共享库存。", 13, MUTED)
-	var order = game.production_order()
+	label(queue, "先发电，再供暖，最后工业生产；各类设备按车头到车尾、车厢内从左到右结算。", 13, MUTED)
+	var order: Array = []
+	for role_name in ["generator", "heater", "production", "insulation", "storage"]:
+		for uid in game.production_order():
+			if game.role(uid) == role_name:
+				order.append(uid)
 	if order.is_empty():
 		label(queue, "尚无已安装模块。", 14, GOLD)
 	for n in range(order.size()):
@@ -477,7 +589,8 @@ func render_center():
 		var module_spec = Data.MODULES[module["id"]]
 		var line = hbox(queue, 4)
 		label(line, "%d. %02d车 · %s #%d" % [n + 1, game.car_index(module["car_uid"]) + 1, module_spec["tag"], uid], 13, module_spec["color"])
-		label(line, "%s · %d人" % [game.recipe_for(uid)["name"], module["workers"]], 13, MUTED)
+		var recipe = game.recipe_for(uid)
+		label(line, "%s · %d人" % [recipe["name"], module["workers"]] if not recipe.is_empty() else module["last"], 13, MUTED)
 		button(line, "查看", "select_module", [uid], true, uid == selected_module_uid)
 
 func render_module_details():
@@ -491,6 +604,9 @@ func render_module_details():
 	var box = card(center_content, spec["color"])
 	label(box, "%s #%d  ·  %s 格" % [spec["name"], uid, Data.size_text(game.module_size(uid, module["rotated"]))], 18, spec["color"])
 	label(box, spec["desc"], 14, MUTED)
+	for tech_id in game.unlocked_techs:
+		if Data.TECHS[tech_id]["module"] == module["id"]:
+			label(box, "已应用 · " + Data.TECHS[tech_id]["name"], 13, ACCENT)
 	var controls = hbox(box, 5)
 	button(controls, "旋转 90°", "rotate_module", [uid], game.can_rotate(uid))
 	if module["car_uid"] != -1:
@@ -502,6 +618,18 @@ func render_module_details():
 		return
 	if game.phase == "station" and not game.can_rotate(uid):
 		label(box, "当前位置空间不足，先移动模块再旋转。", 13, GOLD)
+	var role = game.role(uid)
+	if role in ["heater", "generator"]:
+		button(box, "关闭设备" if module["enabled"] else "启用设备", "set_enabled", [uid, not module["enabled"]], game.phase != "ended", module["enabled"])
+	if role in ["heater", "insulation", "storage"]:
+		label(box, module["last"], 14, ACCENT)
+		if role == "heater":
+			label(box, "低于12°C时自动消耗1电力供暖；优先保留牵引。", 13, MUTED)
+		elif role == "insulation":
+			label(box, "每台减少本车散热；不占用工人。", 13, MUTED)
+		else:
+			label(box, "电力容量 +20，当前总容量 %d。" % game.power_capacity(), 13, MUTED)
+		return
 	var workers = hbox(box)
 	label(workers, "工人 %d / %d" % [module["workers"], spec["slots"]], 15)
 	button(workers, "−", "adjust_worker", [uid, -1], game.phase != "ended" and int(module["workers"]) > 0)
@@ -537,6 +665,7 @@ func render_material_plans(parent: Node, uid: int):
 	var module = game.modules[uid]
 	var mode = int(module.get("material_mode", -1))
 	label(parent, "每次产出：%s" % Data.amount_text(recipe["output"]), 15, ACCENT)
+	label(parent, "发电消耗真实燃料；容量不足会待机。" if game.role(uid) == "generator" else "生产耗电：%d / 次" % int(recipe.get("energy", 1)), 14, GOLD)
 	var selector = OptionButton.new()
 	selector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selector.custom_minimum_size.y = 34
@@ -565,7 +694,7 @@ func render_material_plans(parent: Node, uid: int):
 	var forecast = "下回合预计执行 %d / %d 次" % [count, workers]
 	if count > 0:
 		forecast += " · " + game.material_usage_text(recipe, preview["uses"])
-	label(parent, forecast + "\n（按完整生产顺序模拟，含上游消耗与产出）", 13, MUTED if count == workers or workers == 0 else GOLD)
+	label(parent, forecast + "\n（含天气、发电、供暖、上游供耗及牵引保留；停靠时按首条线路预估）", 13, MUTED if count == workers or workers == 0 else GOLD)
 
 func render_cost(parent: Node, cost: Dictionary):
 	var funds_ok = game.credits >= int(cost["credits"])
@@ -620,7 +749,7 @@ func render_car_construction():
 	panel.add_child(picker)
 	render_cost(panel, Data.CARRIAGES[carriage_build_id])
 	button(panel, "建造并加入编组", "build_car", [carriage_build_id], game.can_build_car(carriage_build_id), true)
-	label(panel, "空车厢仅提供安装空间；建成后切换至新车厢，放入已有或新制造的模块。", 13, MUTED)
+	label(panel, "空车厢初温18°C；安装生产设备时也要考虑供暖与保温。", 13, MUTED)
 	if game.cars.size() >= RunState.MAX_CARS:
 		label(panel, "已达到编组上限。", 14, BAD)
 
@@ -634,31 +763,40 @@ func render_right():
 		label(flight, "交付奖励 %dC / %d 声望" % [order["pay"], order["rep"]], 15)
 		var held = game.stock(order["item"])
 		label(flight, "已有 %d 件，%s" % [held, "可以交付" if held >= int(order["qty"]) else "尚缺 %d 件" % (int(order["qty"]) - held)], 15, ACCENT if held >= int(order["qty"]) else BAD)
-		label(flight, "抵达站点后可完成交货、购买燃料与选择新蓝图。", 14, MUTED)
+		label(flight, "抵达站点后可完成交货、补给燃料和电力与选择新蓝图。", 14, MUTED)
 		return
 	if game.phase == "ended":
 		var result = card(right_content, GOLD)
 		label(result, "远征结算", 22, GOLD)
 		label(result, game.end_reason, 16)
-		label(result, "信用点：%dC\n已建车厢：%d\n订单声望：%d / %d" % [game.credits, game.cars.size(), game.rep, RunState.GOAL_REP], 16)
-		button(result, "重新开局", "start", [], true, true)
+		label(result, "信用点：%dC\n已建车厢：%d\n订单声望：%d" % [game.credits, game.cars.size(), game.rep], 16)
+		label(result, "工业档案 · 远征 %d 次 / 重建 %d 次 / 最佳声望 %d" % [game.archive["runs"], game.archive["wins"], game.archive["best_rep"]], 14, ACCENT)
+		button(result, "标准远征", "start", [], true, true)
+		button(result, "回收先遣 · 重建 1 次解锁", "start", [-1, "salvage"], game.origin_unlocked("salvage"))
+		button(result, "科研先遣 · 重建 2 次解锁", "start", [-1, "research"], game.origin_unlocked("research"))
 		return
 	if not game.draft.is_empty():
 		section(right_content, "蓝图三选一")
-		label(right_content, "选择后永久解锁该局的模块制造权限，可重复制造；所有配方随模块解锁。", 14, MUTED)
+		label(right_content, "选择模块制造权限或节能工艺；蓝图在本局持续生效。", 14, MUTED)
 		for id in game.draft:
+			if Data.TECHS.has(id):
+				var tech = Data.TECHS[id]
+				var tech_card = card(right_content, ACCENT)
+				label(tech_card, tech["name"] + " · 工艺", 17, ACCENT)
+				label(tech_card, tech["desc"], 14, MUTED)
+				button(tech_card, "解锁工艺", "choose_blueprint", [id], true, true)
+				continue
 			var spec = Data.MODULES[id]
 			var draft_card = card(right_content, spec["color"])
 			label(draft_card, spec["name"] + " · " + spec["tag"], 17, spec["color"])
 			label(draft_card, "%s 格 · 建造费用：%s" % [Data.size_text(spec["size"]), Data.module_cost_text(id)], 14, GOLD)
-			for recipe in spec["recipes"]:
-				var plans = Data.material_plans(recipe)
-				label(draft_card, "%s  %s → %s" % ["★".repeat(recipe["grade"]), recipe["name"], Data.amount_text(recipe["output"])], 14)
-				var plan_summaries: Array[String] = []
-				for plan_index in range(plans.size()):
-					var material_plan = plans[plan_index]
-					plan_summaries.append("%s：%s" % ["标准" if plan_index == 0 else "替代", Data.amount_text(material_plan["input"])])
-				label(draft_card, " / ".join(plan_summaries), 12, MUTED)
+			label(draft_card, spec["desc"], 13, MUTED)
+			var recipes: Array = spec["recipes"]
+			for i in range(mini(3, recipes.size())):
+				var recipe = recipes[i]
+				label(draft_card, "%s → %s" % [recipe["name"], Data.amount_text(recipe["output"])], 13)
+			if recipes.size() > 3:
+				label(draft_card, "共 %d 条配方，安装后查看详细用料。" % recipes.size(), 12, MUTED)
 			button(draft_card, "解锁蓝图", "choose_blueprint", [id], true, true)
 	else:
 		var order = game.station["order"]
@@ -676,15 +814,15 @@ func render_right():
 	section(right_content, "货物交易")
 	var fuel_card = card(right_content, ACCENT)
 	var fuel_row = hbox(fuel_card)
-	label(fuel_row, "燃料  %d" % game.stock("fuel"), 16, GOLD)
-	button(fuel_row, "买 1 · 5C", "buy", ["fuel", 1], game.credits >= game.buy_price("fuel") and int(game.station["market"].get("fuel", 0)) >= 1)
-	button(fuel_row, "买 3 · 15C", "buy", ["fuel", 3], game.credits >= game.buy_price("fuel") * 3 and int(game.station["market"].get("fuel", 0)) >= 3)
-	label(fuel_card, "本站燃料库存 %d" % int(game.station["market"].get("fuel", 0)), 13, MUTED)
+	label(fuel_row, "电力 %d/%d" % [game.stock("power"), game.power_capacity()], 15, GOLD)
+	for qty in [1, 10]:
+		var price = game.buy_price("power") * qty
+		button(fuel_row, "+%d · %dC" % [qty, price], "buy", ["power", qty], game.credits >= price and int(game.station["market"].get("power", 0)) >= qty and game.stock("power") + qty <= game.power_capacity())
+	label(fuel_card, "本站电力库存 %d · 燃料用于车载发电" % int(game.station["market"].get("power", 0)), 13, MUTED)
 	var market = card(right_content)
-	label(market, "本站出售价格 / 库存与收购价格", 13, MUTED)
-	for id in Data.ITEMS:
-		if id == "fuel":
-			continue
+	label(market, "购入 / 出售价格", 13, MUTED)
+	group_picker(market, market_kind, true)
+	for id in RESOURCE_IDS[market_kind]:
 		var offer_stock = int(game.station["market"].get(id, 0))
 		var own = game.stock(id)
 		var row = hbox(market, 4)

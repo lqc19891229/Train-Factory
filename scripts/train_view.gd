@@ -6,21 +6,29 @@ var moving = false
 var scroll_offset = 0.0
 var caption = ""
 var ui_font: Font
+var weather: Dictionary = {}
+var icing = 0
+var precip_offset = 0.0
 
 func _ready():
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
 
-func update_train(cars: Array, travel: bool, message: String, font: Font):
+func update_train(cars: Array, travel: bool, message: String, font: Font, climate: Dictionary = {}, ice: int = 0):
 	car_list = cars
 	moving = travel
 	caption = message
 	ui_font = font
+	weather = climate
+	icing = ice
 	queue_redraw()
 
 func _process(delta: float):
 	if moving:
 		scroll_offset = fmod(scroll_offset + delta * 60.0, 8000.0)
+	if weather.get("rain", false) or weather.get("freeze", false):
+		precip_offset = fmod(precip_offset + delta * 70.0, 12000.0)
+	if moving or weather.get("rain", false) or weather.get("freeze", false):
 		queue_redraw()
 
 func _draw():
@@ -79,7 +87,9 @@ func _draw():
 			for j in range(3):
 				var win_w = (car_w - 26.0) / 3.0
 				var win_x = x + 8.0 + float(j) * (win_w + 5.0)
-				draw_rect(Rect2(win_x, y + 16.0, win_w, 18.0), base.darkened(0.3))
+				var warm = float(car_list[i - 1].get("temp", 18))
+				var window = Color("#d6ad65") if warm >= 10 else (Color("#719ead") if warm >= 0 else Color("#46677f"))
+				draw_rect(Rect2(win_x, y + 16.0, win_w, 18.0), window)
 				draw_rect(Rect2(win_x + 2, y + 18, maxf(2, win_w - 4), 3), base.lightened(0.25))
 		for j in range(2):
 			var wheel_pos = Vector2(x + 15.0 + float(j) * (car_w - 30.0), ground_y - 6.0)
@@ -90,5 +100,16 @@ func _draw():
 			draw_line(Vector2(x + car_w, ground_y - 19.0), Vector2(x + car_w + 9, ground_y - 19.0), Color("#9aa6ad"), 3.0)
 		if ui_font:
 			draw_string(ui_font, Vector2(x + 2, y + body_h - 5), title, HORIZONTAL_ALIGNMENT_CENTER, car_w - 4, 11, Color("#e3e8eb"))
+	if icing > 0:
+		draw_rect(Rect2(0, h - 30, w, 13), Color(0.58, 0.78, 0.9, float(icing) * 0.035))
+	if weather.get("rain", false) or weather.get("freeze", false):
+		var rain = bool(weather.get("rain", false))
+		for j in range(75):
+			var px = fmod(float(j * 113) + precip_offset * (1.4 if rain else 0.42), w)
+			var py = fmod(float(j * 41) + precip_offset * (2.5 if rain else 0.6), h)
+			if rain:
+				draw_line(Vector2(px, py), Vector2(px - 4, py - 12), Color(0.50, 0.72, 0.84, 0.35), 1.0)
+			else:
+				draw_circle(Vector2(px, py), 1.4, Color(0.82, 0.91, 1.0, 0.68))
 	if ui_font and not caption.is_empty():
 		draw_string(ui_font, Vector2(12, 21), caption, HORIZONTAL_ALIGNMENT_LEFT, w - 24, 15, Color("#cfdfdf"))
