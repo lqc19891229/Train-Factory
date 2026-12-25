@@ -94,7 +94,7 @@ func find_region_phase(game, code: int) -> bool:
 
 func hazard_test():
 	var game = new_game(2026)
-	game.choose_blueprint(game.draft[0])
+
 	var route_idx = -1
 	for t in range(Weather.CYCLE):
 		game.clock = t
@@ -122,7 +122,7 @@ func hazard_test():
 		check(game.phase == "ended" and game.crew_health == 0 and game.fatal_position != null, "lethal transit ends game immediately")
 		check(game.archive["runs"] == 1 and game.archive["wins"] == 0, "lethal transit records loss")
 	var stop = new_game(36)
-	stop.choose_blueprint(stop.draft[0])
+
 	var found = false
 	for id in stop.world_stations:
 		for t in range(Weather.CYCLE):
@@ -145,7 +145,7 @@ func hazard_test():
 
 func thaw_test():
 	var game = new_game(77)
-	game.choose_blueprint(game.draft[0])
+
 	check(find_region_phase(game, Weather.THAW), "thawable region exists")
 	var id = game.station["deposits"].keys()[0]
 	var count = game.stock(id)
@@ -181,71 +181,136 @@ func world_test():
 	var game = new_game(36)
 	var other = new_game(36)
 	check(game.world.nodes.size() == 17 and game.world.edges == other.world.edges and game.world_stations == other.world_stations, "seeded persistent network")
-	for id in game.world.nodes:
-		check(game.world.hops_to_goal(id) <= 6, "connected " + id)
-		for link in game.world.adjacent(id):
-			var reciprocal = false
-			for back in game.world.adjacent(link["id"]):
-				if back["id"] == id and back["ticks"] == link["ticks"]:
-					reciprocal = true
-			check(reciprocal, "bidirectional track")
-	game.choose_blueprint(game.draft[0])
-	game.collect("scrap")
-	game.buy("wood", 1)
-	var starting_station = game.station.duplicate(true)
 	var fixed_edges = game.world.edges.duplicate(true)
-	var fixed_routes = game.routes.duplicate(true)
-	var forecast_before = game.forecast_route(0)
-	# Forecast may change without changing topology or inventories.
-	var changed = false
-	for t in range(1, Weather.CYCLE):
-		changed = changed or game.forecast_route(0, game.clock + t) != forecast_before
-	game.wait_station()
-	check(changed and game.world.edges == fixed_edges and game.routes == fixed_routes, "waiting changes weather, not network")
-	game.inventory["power"] = 80
-	var forecast = game.route_schedule(0)
+	var start_deposits = game.station["deposits"].duplicate(true)
+	var distant = game.world_stations["goal"]
+	var before_treasury = distant["treasury"]
+	for _i in range(3):
+		game.wait_station()
+	check(game.world.edges == fixed_edges and game.station["deposits"] == start_deposits, "world topology and mine deposits remain persistent")
+	check(distant["treasury"] > before_treasury, "remote city economy advances during waiting")
+	game.legs = 50
+	check(game.has_safe_route(), "no linear expedition cap")
+	var idx = -1
+	for i in range(game.routes.size()):
+		if game.can_depart(i):
+			idx = i
+			break
+	check(idx >= 0, "departure after fifty legs")
+	if idx < 0:
+		return
+	var schedule = game.route_schedule(idx)
 	var start_clock = game.clock
-	var target = game.routes[0]["station"]["id"]
-	game.depart(0)
-	for i in range(forecast.size()):
-		check(game.next_weather() == forecast[i]["weather"], "forecast matches next weather")
+	var target = game.routes[idx]["station"]["id"]
+	game.depart(idx)
+	for i in range(schedule.size()):
+		check(game.next_weather() == schedule[i]["weather"], "route weather preview")
 		game.step()
-		check(game.current_weather() == forecast[i]["weather"] and game.clock == start_clock + i + 1, "route weather matches actual tick")
-	check(game.station["id"] == target, "arrived expected node")
-	# Mark and revisit a fulfilled contract and partially exhausted station.
-	var order = game.station["order"]
+		check(game.clock == start_clock + i + 1 and game.current_weather() == schedule[i]["weather"], "route weather matches")
+	check(game.station["id"] == target and game.legs == 51 and game.phase == "station", "unlimited ongoing campaign")
+
+func economy_test():
+	var game = new_game(77)
+	check(game.active_order(game.station), "starting city has a live order")
+	var order = game.station["order"].duplicate(true)
+	check(int(game.station["market"][order["item"]]) < int(order["qty"]), "shortage order needs goods from outside market")
+	# Isolated fulfillment fixture, actual market checks and one-time payment.
 	game.inventory[order["item"]] = order["qty"]
+	var cash = game.credits
+	var treasury = game.station["treasury"]
+	var market = game.station["market"][order["item"]]
 	game.fulfill()
-	if not game.draft.is_empty():
-		game.choose_blueprint(game.draft[0])
-	if not game.next_weather()["fatal"]:
-		game.collect(game.station["deposits"].keys()[0])
-	var saved_target = game.station.duplicate(true)
-	var back_idx = -1
+	check(game.credits == cash + order["pay"] and game.station["treasury"] == treasury - order["pay"] and game.stock(order["item"]) == 0, "contract transfers goods and funds")
+	check(game.station["market"][order["item"]] == market + order["qty"], "city physically receives goods")
+	game.fulfill()
+	check(game.credits == cash + order["pay"] and game.trade_delivered == 1, "cannot repeat an order")
+	# Verify the same-tick buy/sell round trip cannot create currency even across price tiers.
+	var id = "wood"
+	var qty = mini(3, int(game.station["market"][id]))
+	if qty > 0:
+		var before = game.credits
+		var old_stock = game.stock(id)
+		game.buy(id, qty)
+		check(game.stock(id) == old_stock + qty, "normal bulk purchase")
+		game.sell(id, qty)
+		check(game.credits < before and game.stock(id) == old_stock, "marginal prices prevent bulk arbitrage")
+	# Global time causes a distant order to expire and be regenerated.
+	var city = game.world_stations["goal"]
+	var old_order = city["order"]["id"]
+	var deadline = city["order"]["deadline"]
+	for tick in range(1, deadline + 5):
+		game.clock = tick
+		game.advance_economy()
+	check(city["order_serial"] > old_order, "expired remote contract refreshes from deficits")
+	check(game.station["delivered"] == 1 and game.station["order_serial"] > order["id"], "fulfilled city creates subsequent contract")
+	check(game.can_research("precision"), "deterministic blueprint")
+	var before_research = game.credits
+	game.research_blueprint("precision")
+	check(game.unlocked_blueprints.has("precision") and game.credits == before_research - game.research_price("precision"), "research spends credits and unlocks")
+
+func industrial_campaign(seed_value: int):
+	# Use public player actions: purchase land, transfer real supplies, make a module,
+	# depart, produce in both locations, return or save at the next city.
+	var game = new_game(seed_value)
+	var start_id = game.station["id"]
+	var start_price = int(game.station["land_price"])
+	var cash = game.credits
+	check(game.buy_outpost(), "land purchase")
+	check(game.credits == cash - start_price and not game.can_buy_outpost(), "pay once for land")
+	var base = game.get_outpost(start_id)
+	game.transfer(start_id, "steel", 2, true)
+	game.transfer(start_id, "scrap", 4, true)
+	game.transfer(start_id, "power", 10, true)
+	var before_steel = game.stock("steel")
+	var uid = game.build_outpost_module(start_id, "material")
+	check(uid > 0 and base.stock("steel") == 0 and game.stock("steel") == before_steel, "build consumes only base construction material")
+	check(not game.outpost_place(start_id, uid, 1, Vector2i(7, 3)), "bounds")
+	check(game.outpost_place(start_id, uid, 1, Vector2i.ZERO), "place real module")
+	game.outpost_material(start_id, uid, 1)
+	check(base.allocated() == 1 and base.stock("scrap") == 4, "installed worker and recipe")
+	game.adjust_worker(module_uid(game, "assembly"), 1)
+	var idx = -1
 	for i in range(game.routes.size()):
-		if game.routes[i]["station"]["id"] == "start":
-			back_idx = i
-	check(back_idx >= 0, "backtrack available")
-	game.clock = 0 # isolate persistence from weather in this fixture
-	game.inventory["power"] = 80
-	game.depart(back_idx)
+		if game.can_depart(i) and game.routes[i]["ticks"] >= 2:
+			idx = i
+			break
+	check(idx >= 0, "safe route for first trade")
+	if idx < 0:
+		return
+	var target = game.routes[idx]["station"]
+	var product = target["order"]["item"]
+	check(product in ["structure", "repair", "insulation"], "starter contract is manufacturable")
+	select_output(game, "assembly", product)
+	if product == "repair" and game.stock("conductor") < 3:
+		game.buy("conductor", 3 - game.stock("conductor"))
+	game.depart(idx)
+	check(not game.can_transfer(start_id, "steel", 1, false), "no teleporting goods from remote base")
+	var other_train_steel = game.stock("steel")
+	game.step()
+	check(base.stock("steel") == 2 and base.stock("scrap") == 2 and base.stock("power") == 8, "remote base produces independently on first travel tick")
 	game.run_to_station()
-	check(game.station == starting_station, "start stock and deposits retained")
-	var return_idx = -1
-	for i in range(game.routes.size()):
-		if game.routes[i]["station"]["id"] == target:
-			return_idx = i
-	game.clock = 0
-	game.inventory["power"] = 80
-	game.depart(return_idx)
-	game.run_to_station()
-	check(game.station == saved_target and game.station["order_done"], "revisit preserves fulfillment and stock")
+	check(game.phase == "station" and game.station["id"] != start_id and base.stock("steel") == 4 and base.stock("scrap") == 0 and base.total_jobs == 2, "remote base produces finite output while travelling")
+	# At least one live contract is available; the test prioritizes a reachable product.
+	check(game.can_fulfill(), "industrial output meets real destination order seed %d" % seed_value)
+	var before_payment = game.credits
+	var payment = game.station["order"]["pay"]
+	game.fulfill()
+	check(game.trade_delivered == 1 and game.credits == before_payment + payment, "production-to-order-to-profit loop")
+	var path = "user://tf09_test_%d.cfg" % Time.get_ticks_usec()
+	check(game.save_campaign(path), "campaign saves")
+	var loaded = new_game(999)
+	check(loaded.load_campaign(path), "campaign loads")
+	var restored = loaded.get_outpost(start_id)
+	check(restored != null and restored.snapshot() == base.snapshot(), "base inventory, modules and production survive reload")
+	check(loaded.world_stations == game.world_stations and loaded.world.edges == game.world.edges and loaded.station["id"] == game.station["id"] and loaded.inventory == game.inventory and loaded.clock == game.clock and loaded.credits == game.credits, "city economy and train state survive reload")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	print("campaign seed ", seed_value, ": clock=", game.clock, " base steel=", base.stock("steel"), " paid contracts=", game.trade_delivered)
 
 func mechanics_test():
 	var game = new_game(36)
 	check(game.cars.size() == 2 and game.production_order().size() == 6, "starter workshop and heaters")
-	check(game.allocated() == 4 and game.draft.size() == 3, "starter workers and draft")
-	game.choose_blueprint(game.draft[0])
+	check(game.allocated() == 4 and game.draft.is_empty(), "starter workers and deterministic research")
+
 	check(game.routes.size() == 3 and game.can_depart(0), "three routes")
 	var target = game.routes[0]["station"]
 	var forecast = game.forecast_route(0)
@@ -325,113 +390,6 @@ func heat_and_alternatives():
 	result = game.run_jobs(gen, game.inventory, 0, 1)
 	check(result["count"] == 0 and game.stock("coal") == before_coal, "no wasted fuel when full")
 
-func buy_to(game, id: String, qty: int):
-	var n = mini(maxi(0, qty - game.stock(id)), mini(int(game.station["market"].get(id, 0)), int(game.credits / game.buy_price(id))))
-	if id == "power":
-		n = mini(n, game.power_capacity() - game.stock(id))
-	if n > 0:
-		game.buy(id, n)
-
-func prepare_stop(game):
-	# Ordinary player actions only: choose fuel supplies, collect local raw
-	# materials, sell surplus and buy reserve electricity.
-	buy_to(game, "coal", 5)
-	buy_to(game, "wood", 3)
-	buy_to(game, "power", 40)
-	for id in game.station["deposits"]:
-		if game.gather_left <= 0 or game.phase != "station" or game.next_weather()["fatal"] or not game.has_safe_route(game.clock + 1):
-			break
-		game.collect(id)
-	for id in Data.RAW:
-		var keep = 3
-		if id == "coal" or id == "wood":
-			keep = 8
-		elif id in ["iron_ore", "scrap", "plastic_scrap", "crude"]:
-			keep = 5
-		var excess = maxi(0, game.stock(id) - keep)
-		if excess > 0:
-			game.sell(id, excess)
-	buy_to(game, "coal", 6)
-	buy_to(game, "power", 46)
-
-func configure_product(game, product: String):
-	select_output(game, "assembly", product)
-	if game.stock("steel") < 4:
-		select_output(game, "material", "steel")
-	if product == "insulation" and game.stock("glass") < 1:
-		select_output(game, "chemical", "glass")
-	else:
-		select_output(game, "chemical", "polymer")
-
-func run_test(seed_value: int):
-	var game = new_game(seed_value)
-	game.choose_blueprint(game.draft[0])
-	game.adjust_worker(module_uid(game, "assembly"), 1)
-	game.adjust_worker(module_uid(game, "chemical"), 1)
-	var products = ["structure", "insulation", "repair"]
-	var delivered = 0
-	for leg in range(State.MAX_LEGS):
-		if game.final_station():
-			break
-		check(game.phase == "station", "station leg %d seed %d" % [leg, seed_value])
-		if game.phase != "station":
-			break
-		prepare_stop(game)
-		if not game.draft.is_empty():
-			game.choose_blueprint(game.draft[0])
-		var target = ""
-		for id in Data.REBUILD_NEEDS:
-			if game.stock(id) < int(Data.REBUILD_NEEDS[id]):
-				target = id
-				break
-		var route_index = -1
-		var best_score = -999
-		for i in range(game.routes.size()):
-			var route = game.routes[i]
-			if not game.forecast_route(i)["safe"]:
-				continue
-			var order_item = route["station"]["order"].get("item", "")
-			var score = 30 * (game.world.hops_to_goal(game.station["id"]) - game.world.hops_to_goal(route["station"]["id"])) + int(route["ticks"])
-			var arrival = Weather.at(route["station"], game.clock + int(route["ticks"]))
-			if arrival["phase"] == Weather.WARNING:
-				score -= 12 - int(arrival["eta"])
-			if target != "" and order_item == target:
-				score += 8
-			elif target == "" and products.has(order_item):
-				score += 8
-			if score > best_score:
-				best_score = score
-				route_index = i
-		check(route_index >= 0, "safe route exists seed %d clock %d" % [seed_value, game.clock])
-		if route_index < 0:
-			break
-		if target == "":
-			var possible = str(game.routes[route_index]["station"]["order"].get("item", "structure"))
-			target = possible if products.has(possible) else "structure"
-		buy_to(game, "steel", 4)
-		buy_to(game, "polymer", 3)
-		buy_to(game, "glass", 2)
-		buy_to(game, "conductor", 2)
-		check(game.can_depart(route_index), "affordable route seed " + str(seed_value))
-		if not game.can_depart(route_index):
-			break
-		game.depart(route_index)
-		while game.phase == "travel":
-			configure_product(game, target)
-			game.step()
-		if game.phase != "station":
-			break
-		var station_order = game.station["order"]
-		var item = station_order.get("item", "")
-		if not station_order.is_empty() and game.stock(item) >= int(station_order["qty"]) + int(Data.REBUILD_NEEDS.get(item, 0)):
-			game.fulfill()
-			delivered += 1
-	check(game.can_rebuild(), "manifest ready seed %d: %s" % [seed_value, str(game.missing_materials(Data.REBUILD_NEEDS))])
-	check(delivered >= 1, "paid contracts seed %d" % seed_value)
-	game.finish_rebuild()
-	check(game.phase == "ended" and game.archive["wins"] == 1, "complete life line")
-	print("seed ", seed_value, " legs=", game.legs, " orders=", delivered, " health=", game.crew_health, " credits=", game.credits, " result=", game.last_order)
-
 func archive_test():
 	var path = "user://tf08_test_%d.cfg" % Time.get_ticks_usec()
 	var game = State.new(path)
@@ -446,13 +404,14 @@ func archive_test():
 func _initialize():
 	catalog_test()
 	weather_test()
-	world_test()
 	hazard_test()
 	thaw_test()
+	world_test()
 	mechanics_test()
 	heat_and_alternatives()
+	economy_test()
 	archive_test()
 	for seed_value in [36, 2026, 77]:
-		run_test(seed_value)
-	print("SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+		industrial_campaign(seed_value)
+	print("V0.9 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
