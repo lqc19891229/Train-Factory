@@ -11,14 +11,15 @@ const Infra = preload("res://scripts/infrastructure.gd")
 const RailPlanner = preload("res://scripts/rail_planner.gd")
 const Regions = preload("res://scripts/regions.gd")
 const WorldMap = preload("res://scripts/world_map.gd")
+const Survival = preload("res://scripts/city_survival.gd")
 const CityEconomy = preload("res://scripts/city_economy.gd")
 const Planner = preload("res://scripts/production_planner.gd")
 const Queue = preload("res://scripts/production_queue.gd")
 const Outpost = preload("res://scripts/outpost.gd")
-const SAVE_PATH = "user://train_factory_v16_campaign.save"
+const SAVE_PATH = "user://train_factory_v17_campaign.save"
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v16.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v17.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -1221,7 +1222,10 @@ func advance_economy():
 		for order in city["contracts"]:
 			if clock > int(order["deadline"]):
 				remove_work_key(city["id"] + ":" + str(order["id"]) + ":" + str(order["remaining"]))
+		var before = int(city["population"])
 		var missed = CityEconomy.tick_city(city, clock)
+		if before != int(city["population"]) and city["id"] == station["id"]:
+			record("%s：人口 %d → %d（%s）。" % [city["name"], before, city["population"], Survival.status(city)])
 		if missed > 0:
 			business["expired"] += missed
 			rep = maxi(0, rep - missed)
@@ -1434,7 +1438,7 @@ func market_available(city_id: String, id: String) -> int:
 	for order in city["contracts"]:
 		if order["item"] == id:
 			return 0
-	return int(city["market"].get(id, 0))
+	return maxi(0, int(city["market"].get(id, 0)) - Survival.reserve(city, id))
 
 func can_buy(id: String, qty: int) -> bool:
 	return phase == "station" and Data.ITEMS.has(id) and qty > 0 and market_available(station["id"], id) >= qty and credits >= trade_quote(id, qty, true) and (stock(id) + qty <= power_capacity() if id == "power" else qty <= cargo_free())
@@ -1668,7 +1672,7 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 16, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 17, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1685,14 +1689,14 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 
 func load_campaign(path: String = SAVE_PATH) -> bool:
 	if not FileAccess.file_exists(path):
-		record("没有 V0.16 经营存档。")
+		record("没有 V0.17 经营存档。")
 		return false
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data = file.get_var(false)
 	file.close()
-	if not data is Dictionary or data.get("version") != 16 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
+	if not data is Dictionary or data.get("version") != 17 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
 		record("存档不兼容或已损坏。")
 		return false
 	for key in SAVE_FIELDS:
@@ -1730,7 +1734,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	draft.clear()
 	initial_draft = false
 	generate_routes()
-	record("已读取 V0.16 经营存档。")
+	record("已读取 V0.17 经营存档。")
 	return true
 
 func end(success: bool, reason: String):

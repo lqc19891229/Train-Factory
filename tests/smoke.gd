@@ -4,6 +4,7 @@ const CityEconomy = preload("res://scripts/city_economy.gd")
 const Data = preload("res://scripts/game_data.gd")
 const State = preload("res://scripts/run_state.gd")
 const Regions = preload("res://scripts/regions.gd")
+const Survival = preload("res://scripts/city_survival.gd")
 const Infra = preload("res://scripts/infrastructure.gd")
 const Rail = preload("res://scripts/rail_planner.gd")
 const Weather = preload("res://scripts/weather.gd")
@@ -444,7 +445,7 @@ func engine_test():
 	check(city["market"]["power"] == 0, "unfueled city cannot create energy")
 	city["market"]["coal"] = 1
 	CityEconomy.consume_and_produce(city)
-	check(city["market"]["coal"] == 0 and city["market"]["power"] == 5, "local grid consumes real fuel")
+	check(city["market"]["coal"] == 0 and city["market"]["power"] == 5 - int(city["survival"]["last"]["power"]["used"]) - int(city["survival"]["community"]["power"]), "local grid consumes real fuel, households take actual heat")
 	game.station["development"] = 2
 	game.rep = 2
 	game.inventory["board"] = 2
@@ -656,13 +657,14 @@ func city_development_test():
 	check(loaded.load_campaign(save) and loaded.station["development_progress"]["structure"] == 1 and loaded.contract(cap["id"], id)["qty"] == 2, "partial development and planning persist")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(save))
 	var before_population = cap["population"]
+	var before_housing = Survival.housing(cap)
 	var rep_before = game.rep
 	# Remaining resource amounts are test fixtures, then public delivery methods.
 	for item in project["needs"]:
 		var qty = game.development_remaining(cap["id"], item)
 		game.inventory[item] = qty
 		check(game.contribute_development(cap["id"], item, qty), "deliver remaining development resource")
-	check(cap["development"] == 2 and cap["population"] > before_population and cap["products"].has("board") and game.credits == money and game.rep == rep_before + 2, "complete stage unlocks actual industry, population and reputation, no payment")
+	check(cap["development"] == 2 and cap["population"] == before_population and Survival.housing(cap) == before_housing + 50 and cap["products"].has("board") and game.credits == money and game.rep == rep_before + 2, "complete stage unlocks industry, housing and reputation without free population or cash")
 	check(game.contract(cap["id"], id).is_empty() and cap["development_progress"].is_empty() and game.city_development(cap["id"])["name"] != project["name"], "next stage has unique requirements")
 	cap["market"]["conductor"] = 5
 	cap["market"]["polymer"] = 5
@@ -1010,6 +1012,141 @@ func infrastructure_test():
 	check(restored.load_campaign(path) and restored.tracks == game.tracks and restored.infrastructure_projects == game.infrastructure_projects and restored.depots == game.depots and restored.facilities == game.facilities and restored.shipments == game.shipments, "tracks, facilities, projects and freight survive save/load")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
+func survival_v17_test():
+	var game = new_game(36)
+	for city in game.world_stations.values():
+		check(Survival.housing(city) > city["population"] and city["survival"]["health"] == 100 and Survival.needs(city).size() == 4, "settlement opens with population, housing, and four vital needs")
+	var city = game.station
+	var population = int(city["population"])
+	var normal_heat = -1
+	var storm_heat = -1
+	for t in range(Weather.CYCLE):
+		var climate = Weather.at(city, t)
+		if climate["phase"] == Weather.CALM and not climate["thaw"]:
+			normal_heat = Survival.needs(city, t)["power"]
+		if climate["fatal"]:
+			storm_heat = Survival.needs(city, t)["power"]
+	check(normal_heat > 0 and storm_heat == normal_heat + 2, "lethal ice rain raises underground heat load, not instant city death")
+	city["raw"] = []
+	city["products"] = []
+	city["demand"] = []
+	for item in Survival.ITEMS:
+		city["market"][item] = 30
+	check(game.market_available("start", "water") == 30 - Survival.reserve(city, "water"), "one household pulse protected from all market purchases")
+	for tick in [3, 6, 9]:
+		var water = city["market"]["water"]
+		var demand = Survival.needs(city, tick)
+		CityEconomy.consume_and_produce(city, tick)
+		check(city["survival"]["last"]["water"]["used"] == demand["water"] and city["market"]["water"] == water - int(demand["water"]), "household consumption subtracts actual goods exactly once")
+	check(city["population"] == population + 2 and city["survival"]["births"] == 2, "three sustained supplied pulses grow population")
+	check(city["survival"]["health"] == 100 and city["survival"]["stability"] == 100, "fully supplied population stable")
+	var capacity = Survival.housing(city)
+	city["population"] = capacity
+	for tick in [12, 15, 18]:
+		for item in Survival.ITEMS:
+			city["market"][item] = 30
+		CityEconomy.consume_and_produce(city, tick)
+	check(city["population"] == capacity, "housing caps growth")
+	# Exhaust all fuels and life support for consecutive world pulses.
+	city["contracts"].clear()
+	city["next_order"] = 9999
+	city["treasury"] = 1000
+	for tick in [21, 24, 27]:
+		for item in Survival.ITEMS + ["coal", "wood", "refined_fuel"]:
+			city["market"][item] = 0
+		CityEconomy.tick_city(city, tick)
+	check(city["population"] < capacity and city["survival"]["losses"] > 0 and city["survival"]["health"] < 60 and Survival.labor_penalty(city) > 0, "sustained shortage causes population loss and industry penalty")
+	var frozen = city["survival"].duplicate(true)
+	CityEconomy.tick_city(city, 27)
+	check(city["survival"] == frozen, "same clock never consumes or reduces population twice")
+	check(CityEconomy.batch_capacity(city, "steel") < 1 and CityEconomy.batch_capacity(city, "water") >= 1, "critical labor reduces ordinary industry but essential workshops retain a batch")
+	check(not Survival.shortages(city).filter(func(need): return need["item"] in ["coal", "wood", "refined_fuel"]).is_empty(), "fuel deficit creates heat rescue demand")
+	# Recovery remains possible: provide real life-support stock over several pulses.
+	var old_health = int(city["survival"]["health"])
+	for tick in [30, 33, 36]:
+		for item in Survival.ITEMS:
+			city["market"][item] = 30
+		CityEconomy.tick_city(city, tick)
+	check(city["survival"]["health"] > old_health and city["survival"]["crisis_streak"] == 0, "supplies can reverse crisis gradually")
+	# Verify real rescue lifecycle, including accepted order terms and payments.
+	var relief = new_game(36)
+	var target = relief.station
+	target["contracts"].clear()
+	target["next_order"] = 9999
+	target["treasury"] = 1000
+	target["market"]["ration"] = 0
+	target["market"]["water"] = 0
+	CityEconomy.refresh_survival_orders(target, 0)
+	check(target["contracts"].size() == 2 and target["contracts"][0]["kind"] == "survival" and target["contracts"][1]["kind"] == "survival", "two dedicated shortage-driven rescue slots")
+	if target["contracts"].size() != 2:
+		return
+	var accepted = target["contracts"][0]
+	var open = target["contracts"][1]
+	check(accepted["item"] != open["item"] and accepted["priority"] == 2, "distinct actual emergency requests")
+	check(relief.accept_contract("start", accepted["id"]), "accept rescue at actual station")
+	var terms = accepted.duplicate(true)
+	for item in ["ration", "water"]:
+		target["market"][item] = 20
+	CityEconomy.refresh_survival_orders(target, 1)
+	check(target["contracts"].size() == 1 and relief.contract("start", accepted["id"]) == terms and relief.contract("start", open["id"]).is_empty(), "replenishment withdraws unsigned offer but protects binding terms")
+	var qty = int(accepted["qty"])
+	var pay = int(accepted["pay"])
+	var old_stock = int(target["market"][accepted["item"]])
+	relief.inventory[accepted["item"]] = qty
+	var money = relief.credits
+	check(relief.can_fulfill(accepted["id"], 1), "rescue supports partial delivery")
+	relief.fulfill(accepted["id"], 1)
+	check(target["market"][accepted["item"]] == old_stock + 1 and relief.credits == money + CityEconomy.payment_for(terms, 1), "rescue partial delivery is real stock and payment")
+	var path = "user://tf17_survival_%d.save" % Time.get_ticks_usec()
+	check(relief.save_campaign(path), "save dynamic rescue")
+	var restored = new_game(77)
+	check(restored.load_campaign(path) and restored.station["survival"] == relief.station["survival"] and restored.contract("start", accepted["id"]) == accepted and CityEconomy.reserved(restored.station) == CityEconomy.reserved(target), "population statistics, rescue terms and escrow persist")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	relief.fulfill(accepted["id"])
+	check(relief.credits == money + pay and target["market"][accepted["item"]] == old_stock + qty and relief.contract("start", accepted["id"]).is_empty(), "exact rescue settlement, no free goods")
+	# Community relief is also real production, consuming physical raw and power.
+	var local = new_game(36).station
+	local["market"]["water"] = 1
+	local["market"]["ration"] = 0
+	local["market"]["power"] = 20
+	local["market"]["ice"] = 5
+	local["market"]["biomass"] = 5
+	Survival.community_supply(local, 3)
+	check(local["survival"]["community"]["water"] == 2 and local["survival"]["community"]["ration"] == 1 and local["market"]["ice"] == 4 and local["market"]["biomass"] == 4 and local["market"]["power"] == 18, "civic life support consumes raw materials and electricity")
+	# Stock deficits never open unfunded contracts or displace accepted ordinary contracts.
+	var scarce = new_game(36).station
+	var committed = scarce["contracts"][0]
+	committed["state"] = "accepted"
+	scarce["treasury"] = CityEconomy.reserved(scarce)
+	scarce["market"]["ration"] = 0
+	scarce["market"]["water"] = 0
+	CityEconomy.refresh_survival_orders(scarce, 3)
+	check(CityEconomy.find(scarce, committed["id"]) == committed and CityEconomy.reserved(scarce) <= scarce["treasury"], "rescue honors accepted escrow and cannot overdraw city treasury")
+
+func survival_balance_test():
+	for seed_value in [36, 77]:
+		var game = new_game(seed_value)
+		var initial = 0
+		for city in game.world_stations.values():
+			initial += int(city["population"])
+		for tick in range(1, 121):
+			for city in game.world_stations.values():
+				CityEconomy.tick_city(city, tick)
+				check(city["contracts"].size() <= 4 and CityEconomy.reserved(city) <= city["treasury"], "NPC contract capacity and funded settlements")
+				check(city["population"] >= Survival.MIN_POPULATION and city["population"] <= Survival.housing(city), "population remains bounded")
+				for item in city["market"]:
+					check(int(city["market"][item]) >= 0, "no negative NPC inventory")
+				var occupied = {}
+				for order in city["contracts"]:
+					check(not occupied.has(order["item"]), "no duplicate live request for same good")
+					occupied[order["item"]] = true
+		var population = 0
+		var crises = 0
+		for city in game.world_stations.values():
+			population += int(city["population"])
+			crises += 1 if Survival.status(city) == "危机" else 0
+		check(population > int(initial * 0.6) and crises > 0, "120-tick no-player scenario generates crises without immediate world-wide collapse")
+
 func _initialize():
 	catalog_test()
 	weather_test()
@@ -1022,6 +1159,8 @@ func _initialize():
 	regional_network_v15_test()
 	market_logistics_v15_test()
 	infrastructure_test()
+	survival_v17_test()
+	survival_balance_test()
 	heat_and_alternatives()
 	economy_test()
 	contract_lifecycle_test()
@@ -1032,5 +1171,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.16 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.17 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

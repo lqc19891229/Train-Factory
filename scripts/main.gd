@@ -1,4 +1,5 @@
 extends Control
+const Survival = preload("res://scripts/city_survival.gd")
 const Infra = preload("res://scripts/infrastructure.gd")
 const Regions = preload("res://scripts/regions.gd")
 const EngineCore = preload("res://scripts/perpetual_engine.gd")
@@ -212,7 +213,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.16  /  铁路重建", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.17  /  城邦民生", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -508,7 +509,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.16  ·  铁路重建 / %s" % phase_text
+	header_sub.text = "V0.17  ·  城邦民生 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -644,7 +645,8 @@ func render_station():
 	label(st, game.station["kind"] + " · " + str(game.station.get("faction", "铁路联盟")) + "\n" + game.station["desc"], 14, MUTED)
 	label(st, "%s · 人口%d · 发展等级%d" % [game.station["city_type"], game.station["population"], game.station["development"]], 14, ACCENT)
 	button(st, "查看城邦发展", "open_development", [game.station["id"]], true, true)
-	button(st, "产业需求与库存", "open_economy", [game.station["id"]])
+	label(st, "民生：%s · 健康%d · 稳定度%d · 居住%d/%d" % [Survival.status(game.station), game.station["survival"]["health"], game.station["survival"]["stability"], game.station["population"], Survival.housing(game.station)], 13, BAD if Survival.status(game.station) != "稳定" else ACCENT)
+	button(st, "人口、民生与产业需求", "open_economy", [game.station["id"]])
 	button(st, "铁路与车站建设", "open_infrastructure", [game.station["id"]])
 	if game.station["id"] == Development.CAPITAL:
 		button(st, "联邦首府科研中心", "center_mode", ["research"])
@@ -742,6 +744,7 @@ func render_world_map():
 	label(box, "冰雨沿局部走廊移动。琥珀色预警区须撤离；红色禁区进入即失败；蓝色解冻区需破冰。金色站点为自有据点，青色铁路为当前多站预报路线；橙色受损、红色封锁。", 13, MUTED)
 	var links = hbox(box, 4)
 	button(links, "区域产业与贸易", "center_mode", ["network"])
+	button(links, "民生总览", "center_mode", ["survival"])
 	button(links, "铁路与车站建设", "open_infrastructure", [selected_station_id], true, true)
 	var map_view = WorldMapView.new()
 	map_view.setup(game, map_preview, selected_station_id, selected_font)
@@ -759,7 +762,8 @@ func render_world_map():
 	var weather = Weather.at(target, game.clock + map_preview)
 	label(box, target["name"] + "  ·  " + target["city_type"], 18, GOLD)
 	label(box, "%s · %s专长" % [target["region_name"], Regions.NAMES_BY_INDUSTRY[target["specialty"]]], 14, ACCENT)
-	label(box, "人口 %d · 发展等级 %d · 财政 %dC" % [target["population"], target["development"], target["treasury"]], 13, MUTED)
+	label(box, "人口 %d/%d · 发展等级 %d · 财政 %dC" % [target["population"], Survival.housing(target), target["development"], target["treasury"]], 13, MUTED)
+	label(box, "民生：%s · 健康%d · 稳定度%d" % [Survival.status(target), target["survival"]["health"], target["survival"]["stability"]], 13, BAD if Survival.status(target) != "稳定" else ACCENT)
 	var products: Array[String] = []
 	for id in target["products"]:
 		products.append(Data.item_name(id))
@@ -803,13 +807,16 @@ func render_center():
 	var navigation = hbox(center_content)
 	button(navigation, "铁路地图", "center_mode", ["map"], true, center_mode in ["map", "infrastructure"])
 	button(navigation, "城邦发展", "open_development", [development_city], true, center_mode == "development")
-	button(navigation, "工业合同", "center_mode", ["orders"], true, center_mode in ["orders", "plan", "economy", "stock"])
+	button(navigation, "工业合同", "center_mode", ["orders"], true, center_mode in ["orders", "plan", "economy", "stock", "survival"])
 	button(navigation, "物流", "center_mode", ["logistics"], true, center_mode in ["logistics", "network"])
 	var management = hbox(center_content)
 	button(management, "车厢管理", "center_mode", ["module"], true, center_mode in ["module", "car", "build"])
 	button(management, "地下据点", "open_base", [game.station["id"]], true, center_mode == "base")
 	button(management, "首府科研", "center_mode", ["research"], true, center_mode == "research")
 	button(management, "引擎配电", "center_mode", ["energy"], true, center_mode == "energy")
+	if center_mode == "survival":
+		render_survival_overview()
+		return
 	if center_mode == "infrastructure":
 		render_infrastructure()
 		return
@@ -1178,7 +1185,7 @@ func render_right():
 		button(row, "×3", "sell", [id, 3], game.can_sell(id, 3))
 
 func render_contract_card(parent: Node, city: Dictionary, order: Dictionary, show_city: bool):
-	var panel = card(parent, ACCENT if order["state"] == "accepted" else STROKE)
+	var panel = card(parent, ACCENT if order["state"] == "accepted" else (BAD if order.get("kind") == "survival" and order.get("priority", 0) == 2 else STROKE))
 	if show_city:
 		label(panel, city["name"] + " · " + city["city_type"], 15)
 	if order.get("development_project", false):
@@ -1221,8 +1228,9 @@ func render_orders():
 	var links = hbox(summary)
 	button(links, "自主备货", "center_mode", ["stock"], true, true)
 	button(links, "城邦产业需求", "open_economy", [game.station["id"]])
+	button(links, "民生总览", "center_mode", ["survival"])
 	var filters = hbox(center_content, 4)
-	for entry in [["all", "全部"], ["accepted", "已接单"], ["input", "工坊缺料"], ["local", "本站"]]:
+	for entry in [["all", "全部"], ["accepted", "已接单"], ["input", "工坊缺料"], ["survival", "民生救援"], ["local", "本站"]]:
 		button(filters, entry[1], "order_filter", [entry[0]], true, order_filter == entry[0])
 	var active = []
 	for city in game.world_stations.values():
@@ -1231,12 +1239,16 @@ func render_orders():
 				continue
 			if order_filter == "input" and order["kind"] != "input":
 				continue
+			if order_filter == "survival" and order["kind"] != "survival":
+				continue
 			if order_filter == "local" and city["id"] != game.station["id"]:
 				continue
 			active.append({"city": city, "order": order})
 	active.sort_custom(func(a,b):
 		if a["order"]["state"] != b["order"]["state"]:
 			return a["order"]["state"] == "accepted"
+		if int(a["order"].get("priority", 0)) != int(b["order"].get("priority", 0)):
+			return int(a["order"].get("priority", 0)) > int(b["order"].get("priority", 0))
 		return int(a["order"]["deadline"]) < int(b["order"]["deadline"]))
 	for entry in active:
 		render_contract_card(center_content, entry["city"], entry["order"], true)
@@ -1391,8 +1403,79 @@ func render_stock_plan():
 		button(panel, "排入备货工序", "queue_stock", [stock_item, stock_target, stock_location], editable and plan["can_queue"], true)
 	label(panel, "按批次完成后待机；不自动购买材料或出售产品。", 13, MUTED)
 
+func render_survival_details(parent: Node, city: Dictionary):
+	section(parent, "城邦民生 · " + Survival.status(city))
+	var state = city["survival"]
+	label(parent, "人口 %d/%d · 上轮变化 %+d · 累计新增%d / 流失%d" % [city["population"], Survival.housing(city), state["last_change"], state["births"], state["losses"]], 15, ACCENT)
+	for entry in [["health", "居民健康"], ["stability", "社会稳定"]]:
+		var bar = ProgressBar.new()
+		bar.max_value = 100
+		bar.value = state[entry[0]]
+		label(parent, "%s %d/100" % [entry[1], state[entry[0]]], 13, BAD if state[entry[0]] < 60 else ACCENT)
+		parent.add_child(bar)
+	label(parent, "连续全额供给 %d轮 · 严重短缺 %d轮 · 工业批次惩罚 %d" % [state["good_streak"], state["crisis_streak"], Survival.labor_penalty(city)], 13, MUTED)
+	var demand = Survival.needs(city)
+	label(parent, "下一轮结算：第%d回合 · 医疗每9回合结算一次 · 先供居民" % state["next_tick"], 13, GOLD)
+	for item in Survival.ITEMS:
+		var row = card(parent, BAD if int(city["market"][item]) < int(demand[item]) else STROKE)
+		label(row, "%s · 现存%d · 下一轮需%d" % [Survival.LABELS[item], city["market"][item], demand[item]], 14, ACCENT)
+		var last = state["last"].get(item, {})
+		if not last.is_empty():
+			label(row, "上轮实际使用%d/%d · 缺口%d" % [last["used"], last["need"], last["short"]], 13, BAD if last["short"] > 0 else MUTED)
+		if item == "medkit":
+			label(row, "每次医疗需%d件；非医疗轮不消耗，保留至少一次用量。" % Survival.medical_dose(city), 12, MUTED)
+		if item == "power":
+			label(row, "常规燃料预计可供电%d · 每次冰雨额外供暖需求" % Survival.potential_grid(city), 12, MUTED)
+	if not state["community"].is_empty():
+		label(parent, "上轮公用净水/温室补给：净水%d · 食品%d · 耗电%d" % [state["community"]["water"], state["community"]["ration"], state["community"]["power"]], 13, MUTED)
+	var requests = Survival.shortages(city)
+	for need in requests:
+		label(parent, "救援需求：%s ×%d · %s" % [Data.item_name(need["item"]), need["qty"], need["reason"]], 13, BAD if need["priority"] == 2 else GOLD)
+	if city["id"] == game.station["id"]:
+		var row = hbox(parent)
+		for qty in [5, 10, 20]:
+			button(row, "无偿供电%d" % qty, "supply_city_power", [qty], game.can_supply_city_power(qty))
+
+func render_survival_overview():
+	section(center_content, "联邦民生总览")
+	var cities = game.world_stations.values()
+	var total = 0
+	var capacity = 0
+	var crisis = 0
+	var strained = 0
+	for city in cities:
+		total += int(city["population"])
+		capacity += Survival.housing(city)
+		var status = Survival.status(city)
+		crisis += 1 if status == "危机" else 0
+		strained += 1 if status == "紧缺" else 0
+	var overview = card(center_content, GOLD)
+	label(overview, "人口 %d/%d · 危机 %d城 · 紧缺 %d城" % [total, capacity, crisis, strained], 17, GOLD)
+	label(overview, "城邦每3回合结算食品、净水、医疗和供暖。冰雨提升供暖负担；储备告急会发布有资金预留的救援订单。", 13, MUTED)
+	var row = hbox(overview)
+	button(row, "合同终端", "center_mode", ["orders"])
+	button(row, "铁路地图", "center_mode", ["map"])
+	cities.sort_custom(func(a,b):
+		var rank = {"危机": 0, "紧缺": 1, "稳定": 2}
+		var left = int(rank[Survival.status(a)])
+		var right = int(rank[Survival.status(b)])
+		return left < right if left != right else int(a["survival"]["health"]) < int(b["survival"]["health"]))
+	for city in cities:
+		var status = Survival.status(city)
+		var panel = card(center_content, BAD if status == "危机" else (GOLD if status == "紧缺" else STROKE))
+		label(panel, "%s · %s" % [city["name"], status], 16, BAD if status == "危机" else ACCENT)
+		label(panel, "人口%d/%d (%+d) · 健康%d · 稳定%d" % [city["population"], Survival.housing(city), city["survival"]["last_change"], city["survival"]["health"], city["survival"]["stability"]], 13)
+		var demand = Survival.needs(city)
+		label(panel, "食品%d/%d · 净水%d/%d · 医疗%d/%d · 电网%d/%d（库存/下轮需求）" % [city["market"]["ration"], demand["ration"], city["market"]["water"], demand["water"], city["market"]["medkit"], demand["medkit"], city["market"]["power"], demand["power"]], 13, MUTED)
+		var actions = hbox(panel)
+		button(actions, "民生详情", "open_economy", [city["id"]])
+		button(actions, "地图", "focus_city", [city["id"]])
+		for order in city["contracts"]:
+			if order["kind"] == "survival":
+				render_contract_card(panel, city, order, false)
+
 func render_economy():
-	section(center_content, "城邦产业需求")
+	section(center_content, "城邦生存与产业需求")
 	button(center_content, "返回合同终端", "center_mode", ["orders"])
 	if not game.world_stations.has(economy_city):
 		economy_city = game.station["id"]
@@ -1411,7 +1494,9 @@ func render_economy():
 	var nav = hbox(top)
 	button(nav, "发展路线", "open_development", [economy_city])
 	button(nav, "铁路地图", "focus_city", [economy_city])
-	section(top, "工业需求 · 每3回合")
+	button(nav, "民生总览", "center_mode", ["survival"])
+	render_survival_details(top, city)
+	section(top, "工业与民生需求 · 每3回合")
 	var needs = CityEconomy.requirements(city)
 	var items = needs.keys()
 	items.sort_custom(func(a,b): return int(needs[a]["deficit"]) > int(needs[b]["deficit"]))
@@ -1423,6 +1508,8 @@ func render_economy():
 		for product in info["uses"]:
 			uses.append(Data.item_name(product))
 		label(row, "工坊需求%d · 民生消耗%d%s" % [info["industrial"], info["civil"], " · 用于" + "、".join(uses) if not uses.is_empty() else ""], 12, MUTED)
+		if info.has("heating_target"):
+			label(row, "供暖燃料储备目标%d" % info["heating_target"], 12, GOLD)
 	section(center_content, "地下工坊 · 上轮生产")
 	for product in city["products"]:
 		var spec = CityEconomy.WORKSHOPS[product]
@@ -1437,6 +1524,8 @@ func render_economy():
 				status += " · 缺料 " + Data.amount_text(report["missing"])
 			if report["power_short"]:
 				status += " · 电力不足"
+			if CityEconomy.batch_capacity(city, product) == 0:
+				status += " · 劳动力不足"
 			if report["full"]:
 				status += " · 库存已满"
 			label(row, status, 13, BAD if report["power_short"] or not report["missing"].is_empty() else MUTED)
@@ -1754,7 +1843,8 @@ func render_development():
 	var city = game.world_stations[development_city]
 	var top = card(center_content, GOLD)
 	label(top, city["name"], 22, GOLD)
-	label(top, "%s · 发展等级 %d/4 · 人口 %d" % [city["city_type"], city["development"], city["population"]], 15, ACCENT)
+	label(top, "%s · 发展等级 %d/4 · 人口 %d/%d" % [city["city_type"], city["development"], city["population"], Survival.housing(city)], 15, ACCENT)
+	label(top, "每完成阶段增加50居住容量；人口随实际民生供给增长，不再自动增加。", 13, MUTED)
 	var products = []
 	for item in city["products"]:
 		products.append(Data.item_name(item))

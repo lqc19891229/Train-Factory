@@ -1,6 +1,7 @@
 extends RefCounted
 ## NPC cities own their market inventory, treasury and repeating contracts.
 const Development = preload("res://scripts/city_development.gd")
+const Survival = preload("res://scripts/city_survival.gd")
 const Regions = preload("res://scripts/regions.gd")
 const Data = preload("res://scripts/game_data.gd")
 const MARKET_LIMIT = 40
@@ -66,9 +67,10 @@ static func initialize(city: Dictionary, ordinal: int):
 		city["market"][id] = maxi(3, int(city["market"].get(id, 0)))
 	for id in city["demand"]:
 		city["market"][id] = 0
+	Survival.initialize(city)
 	issue_order(city, 0)
 
-const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "input": "工业原料补给", "urgent": "紧急补给", "supply": "长期供应", "construction": "建材采购", "relief": "救援物资"}
+const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "input": "工业原料补给", "urgent": "紧急补给", "supply": "长期供应", "construction": "建材采购", "relief": "救援物资", "survival": "民生救援"}
 
 static func sync_summary(city: Dictionary):
 	city["order"] = {}
@@ -94,7 +96,9 @@ static func production_limit(city: Dictionary, item: String) -> int:
 static func batch_capacity(city: Dictionary, item: String) -> int:
 	# Developed specialist cities process one extra batch of their own industry.
 	var level = int(city["development"])
-	return level + (1 if level >= 2 and Regions.matches(city, item, Data.ITEMS) else 0)
+	var nominal = level + (1 if level >= 2 and Regions.matches(city, item, Data.ITEMS) else 0)
+	# Essential workshops retain one batch of activity when labor is in crisis.
+	return maxi(1 if item in ["water", "ration", "medkit", "refined_fuel"] else 0, nominal - Survival.labor_penalty(city))
 
 static func requirements(city: Dictionary) -> Dictionary:
 	var result = {}
@@ -111,12 +115,29 @@ static func requirements(city: Dictionary) -> Dictionary:
 			result[item]["industrial"] += int(spec["input"][item]) * batches
 			result[item]["uses"].append(product)
 	for item in city["demand"]:
+		if item in Survival.ITEMS:
+			continue
 		if not result.has(item):
 			result[item] = {"industrial": 0, "civil": 0, "uses": []}
 		result[item]["civil"] = maxi(1, ceili(float(city["population"]) / 100.0))
+	var household = Survival.needs(city)
+	for item in ["ration", "water", "medkit"]:
+		if not result.has(item):
+			result[item] = {"industrial": 0, "civil": 0, "uses": []}
+		result[item]["civil"] = household[item]
+	for alert in Survival.shortages(city):
+		var fuel = alert["item"]
+		if fuel not in ["coal", "wood", "refined_fuel"]:
+			continue
+		if not result.has(fuel):
+			result[fuel] = {"industrial": 0, "civil": 0, "uses": []}
+		result[fuel]["heating_target"] = alert["target"]
 	for item in result:
 		var need = result[item]
 		need["target"] = mini(MARKET_LIMIT, maxi(4 + level, (int(need["industrial"]) + int(need["civil"])) * 2 + level))
+		if item in Survival.ITEMS:
+			need["target"] = mini(MARKET_LIMIT, maxi(int(need["target"]), Survival.reserve(city, item) * Survival.BUFFER_PULSES))
+		need["target"] = mini(MARKET_LIMIT, maxi(int(need["target"]), int(need.get("heating_target", 0))))
 		need["stock"] = int(city["market"].get(item, 0))
 		need["deficit"] = maxi(0, int(need["target"]) - int(need["stock"]))
 	return result
@@ -135,7 +156,7 @@ static func issue_order(city: Dictionary, tick: int):
 	if tick < int(city["next_order"]):
 		return
 	var needs = requirements(city)
-	while city["contracts"].size() < 2:
+	while city["contracts"].filter(func(order): return order["kind"] != "survival").size() < 2:
 		var serial = int(city["order_serial"])
 		var kinds = ["input", "urgent", "supply", "construction", "relief", "industrial"]
 		var kind: String = "industrial" if serial == 0 else kinds[(serial - 1 + int(city["ordinal"])) % kinds.size()]
@@ -206,6 +227,48 @@ static func issue_order(city: Dictionary, tick: int):
 			"reason": "工坊缺料" if kind == "input" else ("民生紧缺" if kind in ["urgent", "relief"] else "城邦库存补充")})
 	sync_summary(city)
 
+static func refresh_survival_orders(city: Dictionary, tick: int):
+	var needs = Survival.shortages(city)
+	var requested = {}
+	for need in needs:
+		requested[need["item"]] = need
+	# Open offers can be withdrawn as stocks recover. Accepted commitments
+	# remain binding, including their price, deadline, escrow, and queue.
+	for order in city["contracts"].duplicate():
+		if order["kind"] == "survival" and order["state"] == "open" and not requested.has(order["item"]):
+			archive(city, order, "withdrawn")
+	for need in needs:
+		if city["contracts"].filter(func(order): return order["kind"] == "survival").size() >= 2:
+			break
+		var item = need["item"]
+		# Unsigned routine orders may become a rescue offer; accepted orders never change.
+		for order in city["contracts"].duplicate():
+			if order["item"] == item and order["kind"] != "survival" and order["state"] == "open" and need["priority"] == 2:
+				archive(city, order, "withdrawn")
+		if city["contracts"].any(func(order): return order["item"] == item):
+			continue
+		var qty = mini(10, int(need["qty"]))
+		var price = int(Data.ITEMS[item]["price"]) + (12 if need["priority"] == 2 else 7)
+		var funds = int(city["treasury"]) - reserved(city)
+		# Urgent rescue can release an unsigned ordinary offer's reservation,
+		# never an accepted contract or an existing rescue promise.
+		if funds < price + 10 and need["priority"] == 2:
+			for order in city["contracts"].duplicate():
+				if order["state"] == "open" and order["kind"] != "survival":
+					archive(city, order, "withdrawn")
+					funds = int(city["treasury"]) - reserved(city)
+					if funds >= price + 10:
+						break
+		qty = mini(qty, maxi(0, floori(float(funds - 10) / price)))
+		if qty <= 0:
+			continue
+		city["order_serial"] += 1
+		city["contracts"].append({"id": city["order_serial"], "item": item, "qty": qty, "pay": price * qty + 10, "rep": 3,
+			"issued": tick, "deadline": tick + (12 if need["priority"] == 2 else 17), "kind": "survival", "state": "open", "remaining": 1,
+			"installments": 1, "delivered_qty": 0, "paid_current": 0, "delivered_total": 0, "paid_total": 0,
+			"target_stock": need["target"], "reason": need["reason"], "priority": need["priority"]})
+	sync_summary(city)
+
 static func reserved(city: Dictionary) -> int:
 	var total = 0
 	for order in city.get("contracts", []):
@@ -221,20 +284,22 @@ static func archive(city: Dictionary, order: Dictionary, status: String):
 	city["contracts"].erase(order)
 	sync_summary(city)
 
-static func consume_and_produce(city: Dictionary):
+static func consume_and_produce(city: Dictionary, tick: int = -1):
+	if tick < 0:
+		tick = int(city["survival"]["next_tick"])
 	var market: Dictionary = city["market"]
 	var report = {}
 	# Underground extraction and a small local grid are the NPC economy's sources.
 	for id in city["raw"]:
 		var local_limit = production_limit(city, id)
 		if int(market[id]) < local_limit:
-			market[id] = mini(local_limit, int(market[id]) + int(city["development"]) + (1 if Regions.matches(city, id, Data.ITEMS) else 0))
+			market[id] = mini(local_limit, int(market[id]) + maxi(1, int(city["development"]) + (1 if Regions.matches(city, id, Data.ITEMS) else 0) - Survival.labor_penalty(city)))
 	# Background merchant purchases supply a small city budget, not player resources.
-	city["treasury"] = mini(1500, int(city["treasury"]) + 12 + 3 * int(city["development"]))
+	city["treasury"] = mini(1500, int(city["treasury"]) + maxi(8, 12 + 3 * int(city["development"]) - 3 * Survival.labor_penalty(city)))
 	# Conventional underground generators have limited capacity and consume fuel.
 	for _batch in range(int(city["development"])):
 		var generated = 0
-		for fuel in [["coal", 1, 5], ["wood", 2, 5], ["refined_fuel", 1, 7]]:
+		for fuel in Survival.FUELS:
 			if int(market[fuel[0]]) >= int(fuel[1]) and int(market["power"]) + int(fuel[2]) <= 100:
 				market[fuel[0]] -= int(fuel[1])
 				generated = int(fuel[2])
@@ -243,6 +308,9 @@ static func consume_and_produce(city: Dictionary):
 			break
 		market["power"] += generated
 		city["power_generated"] = int(city.get("power_generated", 0)) + generated
+	# Actual household supply is deducted before industries compete for power and water.
+	Survival.community_supply(city, tick)
+	Survival.consume(city, tick)
 	for product in city["products"]:
 		var spec = WORKSHOPS[product]
 		var row = {"batches": 0, "output": 0, "missing": {}, "power_short": false, "full": false}
@@ -270,7 +338,8 @@ static func consume_and_produce(city: Dictionary):
 			row["output"] += int(spec["qty"])
 	city["last_industry"] = report
 	for id in city["demand"]:
-		market[id] = maxi(0, int(market[id]) - maxi(1, ceili(float(city["population"]) / 100.0)))
+		if id not in Survival.ITEMS:
+			market[id] = maxi(0, int(market[id]) - maxi(1, ceili(float(city["population"]) / 100.0)))
 
 static func tick_city(city: Dictionary, tick: int) -> int:
 	var missed = 0
@@ -280,8 +349,10 @@ static func tick_city(city: Dictionary, tick: int) -> int:
 				missed += 1
 			archive(city, order, "expired")
 			city["next_order"] = tick + 2
-	if tick % PULSE == 0:
-		consume_and_produce(city)
+	if tick % PULSE == 0 and tick > int(city["survival"]["last_tick"]):
+		consume_and_produce(city, tick)
+	city["survival"]["next_tick"] = tick + (PULSE - tick % PULSE)
+	refresh_survival_orders(city, tick)
 	issue_order(city, tick)
 	return missed
 
