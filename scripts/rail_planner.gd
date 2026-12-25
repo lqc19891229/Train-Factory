@@ -5,7 +5,7 @@ const Weather = preload("res://scripts/weather.gd")
 const EngineCore = preload("res://scripts/perpetual_engine.gd")
 const HORIZON = 28
 
-static func schedule(from: Dictionary, target: Dictionary, base_ticks: int, mode: String, techs: Array, departure: int, offset: int) -> Array:
+static func schedule(from: Dictionary, target: Dictionary, base_ticks: int, mode: String, techs: Array, departure: int, offset: int, original_ticks: int = -1) -> Array:
 	var ticks = EngineCore.duration(mode, base_ticks)
 	var pos: Vector2 = from["pos"]
 	var result = []
@@ -20,7 +20,7 @@ static func schedule(from: Dictionary, target: Dictionary, base_ticks: int, mode
 			if at_start["fatal"]:
 				impact = at_start
 				impact_pos = pos
-		var samples = maxi(8, ceili(8.0 * base_ticks / ticks))
+		var samples = maxi(8, ceili(8.0 * maxi(base_ticks, original_ticks) / ticks))
 		for sub in range(1, samples + 1):
 			if not impact.is_empty():
 				break
@@ -34,12 +34,12 @@ static func schedule(from: Dictionary, target: Dictionary, base_ticks: int, mode
 		result.append({"weather": weather, "cost": EngineCore.traction(mode, techs), "impact": impact, "impact_pos": impact_pos})
 	return result
 
-static func safe_leg(from: Dictionary, target: Dictionary, base_ticks: int, mode: String, departure: int, offset: int) -> bool:
+static func safe_leg(from: Dictionary, target: Dictionary, base_ticks: int, mode: String, departure: int, offset: int, original_ticks: int = -1) -> bool:
 	# Fast early-exit safety sampling, identical to schedule() above.
 	if Weather.at(from, departure)["fatal"]:
 		return false
 	var ticks = EngineCore.duration(mode, base_ticks)
-	var samples = maxi(8, ceili(8.0 * base_ticks / ticks))
+	var samples = maxi(8, ceili(8.0 * maxi(base_ticks, original_ticks) / ticks))
 	var pos: Vector2 = from["pos"]
 	for t in range(1, ticks + 1):
 		for sub in range(1, samples + 1):
@@ -88,12 +88,15 @@ static func search(game, target: String, horizon: int = HORIZON) -> Dictionary:
 			var city = game.world_stations[here]
 			for edge in game.world.adjacent(here):
 				var next: String = edge["id"]
-				var duration = EngineCore.duration(game.engine_mode, int(edge["ticks"]))
+				var base_ticks = game.rail_base_ticks(here, next, now)
+				if base_ticks <= 0:
+					continue
+				var duration = EngineCore.duration(game.engine_mode, base_ticks)
 				var end = elapsed + duration
 				var next_key = next + ":" + str(now + duration)
 				if end > horizon or seen.has(next_key):
 					continue
-				if not safe_leg(city, game.world_stations[next], int(edge["ticks"]), game.engine_mode, now, game.world.front_offset):
+				if not safe_leg(city, game.world_stations[next], base_ticks, game.engine_mode, now, game.world.front_offset, int(edge["ticks"])):
 					continue
 				seen[next_key] = true
 				buckets[end].append(next)
