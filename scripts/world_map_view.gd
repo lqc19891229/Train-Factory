@@ -52,13 +52,13 @@ func _draw():
 		var point = project(game.world.nodes[id]["pos"])
 		var visited = game.world_stations[id]["name"] in game.visited
 		var color = Color("#91d4c6") if visited else Color("#d2dde2")
-		if id == "goal":
+		if game.outposts.has(id):
 			color = Color("#f3bf70")
 		draw_circle(point, 10, Color("#13212c"))
 		draw_circle(point, 7, color)
 		if id == selected:
 			draw_arc(point, 14, 0, TAU, 32, Color("#ffffff"), 2.0, true)
-		var caption = "港" if id == "start" else ("终" if id == "goal" else id)
+		var caption = "港" if id == "start" else ("枢" if id == "goal" else id)
 		if map_font:
 			draw_string(map_font, point + Vector2(-12, 25), caption, HORIZONTAL_ALIGNMENT_CENTER, 24, 13, Color.WHITE)
 	var train_point = project(game.train_position())
