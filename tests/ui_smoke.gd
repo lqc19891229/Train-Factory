@@ -1,4 +1,5 @@
 extends SceneTree
+const CityEconomy = preload("res://scripts/city_economy.gd")
 const Development = preload("res://scripts/city_development.gd")
 func _initialize():
 	call_deferred("run")
@@ -12,7 +13,7 @@ func run():
 	await process_frame
 	var capital = Development.CAPITAL
 	assert(scene.game.station["id"] == capital and scene.game.routes.size() >= 2 and scene.game.outposts.is_empty())
-	for mode in ["map", "orders", "research", "module", "logistics", "energy", "stock", "economy", "infrastructure", "network"]:
+	for mode in ["map", "orders", "research", "module", "logistics", "energy", "stock", "economy", "infrastructure", "survival", "network"]:
 		scene.action("center_mode", [mode])
 		await process_frame
 		assert(scene.center_mode == mode)
@@ -46,6 +47,9 @@ func run():
 	assert(scene.center_mode == "economy" and scene.economy_city == capital)
 	scene.action("center_mode", ["orders"])
 	await process_frame
+	scene.action("order_filter", ["survival"])
+	await process_frame
+	assert(scene.order_filter == "survival")
 	scene.action("order_filter", ["input"])
 	await process_frame
 	assert(scene.order_filter == "input")
@@ -151,5 +155,28 @@ func run():
 	await process_frame
 	assert(scene.game.outposts.has(capital) and scene.game.world_stations[capital]["development_progress"]["structure"] == 1 and scene.game.unlocked_blueprints.has("precision"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.16 UI SMOKE PASS")
+	scene.action("start", [36])
+	await process_frame
+	var city = scene.game.station
+	city["contracts"].clear()
+	city["treasury"] = 1000
+	city["market"]["ration"] = 0
+	city["market"]["water"] = 0
+	CityEconomy.refresh_survival_orders(city, scene.game.clock)
+	scene.action("center_mode", ["survival"])
+	await process_frame
+	assert(scene.center_mode == "survival" and city["contracts"].size() == 2)
+	var rescue = city["contracts"][0]
+	scene.action("accept_contract", [city["id"], rescue["id"]])
+	scene.action("open_plan", [city["id"], rescue["id"]])
+	await process_frame
+	assert(scene.center_mode == "plan" and rescue["state"] == "accepted")
+	scene.game.inventory[rescue["item"]] = 1
+	scene.action("fulfill", [rescue["id"], 1])
+	await process_frame
+	assert(rescue["delivered_qty"] == 1)
+	scene.action("open_economy", [city["id"]])
+	await process_frame
+	assert(scene.center_mode == "economy")
+	print("V0.17 UI SMOKE PASS")
 	quit()
