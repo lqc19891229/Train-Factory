@@ -7,6 +7,7 @@ const Data = preload("res://scripts/game_data.gd")
 const Weather = preload("res://scripts/weather.gd")
 const BASE_POWER_CAPACITY = 80
 const EngineCore = preload("res://scripts/perpetual_engine.gd")
+const Infra = preload("res://scripts/infrastructure.gd")
 const RailPlanner = preload("res://scripts/rail_planner.gd")
 const Regions = preload("res://scripts/regions.gd")
 const WorldMap = preload("res://scripts/world_map.gd")
@@ -14,10 +15,10 @@ const CityEconomy = preload("res://scripts/city_economy.gd")
 const Planner = preload("res://scripts/production_planner.gd")
 const Queue = preload("res://scripts/production_queue.gd")
 const Outpost = preload("res://scripts/outpost.gd")
-const SAVE_PATH = "user://train_factory_v15_campaign.save"
+const SAVE_PATH = "user://train_factory_v16_campaign.save"
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v15.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v16.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -69,6 +70,15 @@ var heat_budget = 2
 var industry_limit = 12
 var rail_cache = {}
 var rail_cache_context = ""
+var tracks = {}
+var infrastructure_projects = []
+var facilities = {}
+var depots = {}
+var next_infra_id = 1
+var infra_tick = 0
+var infra_revision = 0
+var projection_cache = {}
+var projection_clock = -1
 
 
 func _init(file_path: String = ARCHIVE_PATH):
@@ -144,6 +154,15 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	last_order = ""
 	log.clear()
 	generate_world()
+	tracks = Infra.initialize(world, clock)
+	infrastructure_projects.clear()
+	facilities.clear()
+	depots.clear()
+	next_infra_id = 1
+	infra_tick = clock
+	infra_revision = 0
+	projection_cache.clear()
+	projection_clock = -1
 	station = world_stations[CAPITAL_ID]
 	visited.clear()
 	visited.append(station["name"])
@@ -649,8 +668,168 @@ func engine_output() -> int:
 func traction_draw() -> int:
 	return EngineCore.traction(engine_mode, unlocked_techs)
 
+func track_profile(a: String, b: String, when: int = -1) -> Dictionary:
+	var key = Infra.key(a, b)
+	if not tracks.has(key):
+		return {}
+	var track = tracks[key]
+	if when <= clock:
+		return track
+	if projection_clock != clock:
+		projection_clock = clock
+		projection_cache.clear()
+	if not projection_cache.has(key):
+		projection_cache[key] = [track.duplicate(true)]
+	var states: Array = projection_cache[key]
+	# Project deterministic weather deterioration, not uncompleted construction.
+	while states.size() <= when - clock:
+		var next = states.back().duplicate(true)
+		Infra.damage_step(next, world, clock + states.size())
+		states.append(next)
+	return states[when - clock]
+
+func rail_base_ticks(a: String, b: String, when: int = -1) -> int:
+	return Infra.ticks(track_profile(a, b, when))
+
 func route_duration(index: int) -> int:
-	return EngineCore.duration(engine_mode, int(routes[index]["ticks"]))
+	var base = rail_base_ticks(station["id"], routes[index]["station"]["id"])
+	return EngineCore.duration(engine_mode, base) if base > 0 else 0
+
+func invalidate_infrastructure():
+	infra_revision += 1
+	projection_cache.clear()
+	projection_clock = -1
+	rail_cache.clear()
+
+func rail_status(key: String) -> Dictionary:
+	return tracks.get(key, {})
+
+func has_facility(city: String, kind: String) -> bool:
+	return bool(facilities.get(city, {}).get(kind, false))
+
+func depot_stock(city: String, item: String) -> int:
+	return int(depots.get(city, {}).get(item, 0))
+
+func depot_free(city: String) -> int:
+	return maxi(0, Infra.CAPACITY - Cargo.used(depots[city])) if depots.has(city) else 0
+
+func can_depot_transfer(city: String, item: String, qty: int, to_depot: bool) -> bool:
+	return phase == "station" and station["id"] == city and not current_weather()["fatal"] and depots.has(city) and Data.ITEMS.has(item) and item != "power" and qty > 0 and (stock(item) >= qty and depot_free(city) >= qty if to_depot else depot_stock(city, item) >= qty and cargo_free() >= qty)
+
+func depot_transfer(city: String, item: String, qty: int, to_depot: bool):
+	if not can_depot_transfer(city, item, qty, to_depot):
+		return
+	depots[city][item] = depot_stock(city, item) + (qty if to_depot else -qty)
+	change_stock(item, -qty if to_depot else qty)
+	record("中转仓库 %s %s ×%d。" % ["入库" if to_depot else "出库", Data.item_name(item), qty])
+
+func infrastructure_project(id: int) -> Dictionary:
+	for project in infrastructure_projects:
+		if project["id"] == id:
+			return project
+	return {}
+
+func active_infrastructure(target: String) -> Dictionary:
+	for project in infrastructure_projects:
+		if project["target"] == target and project["state"] != "completed":
+			return project
+	return {}
+
+func can_start_infrastructure(target: String, kind: String, site: String) -> bool:
+	if phase == "ended" or not world_stations.has(site) or not Infra.WORKS.has(kind) or not active_infrastructure(target).is_empty():
+		return false
+	if kind in ["maintenance", "depot"]:
+		return target == site + ":" + kind and not has_facility(site, kind)
+	if not tracks.has(target):
+		return false
+	var track = tracks[target]
+	return site in [track["a"], track["b"]] and kind in Infra.options(track)
+
+func start_infrastructure(target: String, kind: String, site: String) -> bool:
+	if not can_start_infrastructure(target, kind, site):
+		return false
+	var spec = Infra.WORKS[kind]
+	var turns = int(spec["turns"])
+	if kind in ["repair", "restore", "reinforce", "upgrade"] and has_facility(site, "maintenance"):
+		turns = maxi(1, turns - 1)
+	infrastructure_projects.append({"id": next_infra_id, "target": target, "kind": kind, "site": site, "needs": spec["needs"].duplicate(true), "delivered": {},
+		"work_total": turns, "work_left": turns, "state": "materials", "paused": false})
+	next_infra_id += 1
+	record("登记公共工程：%s · 交货于%s。" % [spec["name"], world_stations[site]["name"]])
+	return true
+
+func can_contribute_infrastructure(id: int, item: String, qty: int) -> bool:
+	var project = infrastructure_project(id)
+	return phase == "station" and not current_weather()["fatal"] and not project.is_empty() and project["state"] == "materials" and station["id"] == project["site"] and qty > 0 and qty <= Infra.remaining(project, item) and stock(item) >= qty
+
+func contribute_infrastructure(id: int, item: String, qty: int) -> bool:
+	if not can_contribute_infrastructure(id, item, qty):
+		return false
+	var project = infrastructure_project(id)
+	change_stock(item, -qty)
+	project["delivered"][item] = int(project["delivered"].get(item, 0)) + qty
+	record("工程 #%d 投入 %s ×%d（无贸易收入）。" % [id, Data.item_name(item), qty])
+	if Infra.remaining(project, item) == 0:
+		remove_work_key(project["site"] + ":" + str(Infra.request_id(project, item)) + ":1")
+	for resource in project["needs"]:
+		if Infra.remaining(project, resource) > 0:
+			return true
+	project["state"] = "building"
+	record("工程 #%d 材料齐备，城邦施工队开始施工。" % id)
+	return true
+
+func cancel_infrastructure(id: int):
+	var project = infrastructure_project(id)
+	if phase == "ended" or project.is_empty() or project["state"] != "materials" or not project["delivered"].is_empty():
+		return
+	for item in project["needs"]:
+		remove_work_key(project["site"] + ":" + str(Infra.request_id(project, item)) + ":1")
+	infrastructure_projects.erase(project)
+	record("取消尚未投入材料的工程 #%d。" % id)
+
+func tick_infrastructure():
+	# Actual time advances one tick normally. Repeated economy calls at the same
+	# clock cannot create extra damage or extra public construction work.
+	if clock <= infra_tick:
+		return
+	for tick in range(infra_tick + 1, clock + 1):
+		for key in tracks:
+			var track = tracks[key]
+			var before = int(track["condition"])
+			if Infra.damage_step(track, world, tick) and int(track["condition"]) != before:
+				if int(track["condition"]) == 0:
+					record("冰雨损伤：%s—%s 铁路中断。" % [track["a"], track["b"]])
+		for project in infrastructure_projects:
+			if project["state"] != "building":
+				continue
+			var blocked = Infra.edge_fatal(world, tracks[project["target"]], tick) if tracks.has(project["target"]) else Weather.at(world_stations[project["site"]], tick)["fatal"]
+			project["paused"] = blocked
+			if blocked:
+				continue
+			project["work_left"] -= 1
+			if int(project["work_left"]) > 0:
+				continue
+			if tracks.has(project["target"]):
+				var track = tracks[project["target"]]
+				track["condition"] = 100
+				if project["kind"] == "reinforce":
+					track["tier"] = 2
+				elif project["kind"] == "upgrade":
+					track["tier"] = 3
+			else:
+				var site = project["site"]
+				if not facilities.has(site):
+					facilities[site] = {}
+				facilities[site][project["kind"]] = true
+				if project["kind"] == "depot":
+					depots[site] = {}
+					for item in Data.RAW + Data.MATERIALS + Data.GOODS:
+						depots[site][item] = 0
+			project["state"] = "completed"
+			rep += 1
+			record("公共工程完成：%s · 声望+1。" % Infra.WORKS[project["kind"]]["name"])
+	infra_tick = clock
+	invalidate_infrastructure()
 
 func set_engine_mode(mode: String) -> bool:
 	if phase != "station" or not EngineCore.MODES.has(mode):
@@ -702,11 +881,13 @@ func gather_rate() -> int:
 
 func route_schedule(index: int, departure_tick: int = -1) -> Array:
 	var route = routes[index]
-	return RailPlanner.schedule(station, route["station"], int(route["ticks"]), engine_mode, unlocked_techs, clock if departure_tick < 0 else departure_tick, world.front_offset)
+	var tick = clock if departure_tick < 0 else departure_tick
+	var base = rail_base_ticks(station["id"], route["station"]["id"], tick)
+	return RailPlanner.schedule(station, route["station"], base, engine_mode, unlocked_techs, tick, world.front_offset, int(route["ticks"])) if base > 0 else []
 
 func rail_plan(target: String) -> Dictionary:
 	# Topology and forecast are deterministic; cache only the current navigation context.
-	var context = str([clock, phase, station["id"], destination.get("id", ""), remaining, engine_mode])
+	var context = str([clock, phase, station["id"], destination.get("id", ""), remaining, engine_mode, infra_revision])
 	if context != rail_cache_context:
 		rail_cache_context = context
 		rail_cache.clear()
@@ -736,6 +917,8 @@ func forecast_route(index: int, departure_tick: int = -1) -> Dictionary:
 	var traction = 0
 	var first_fatal = 0
 	var schedule = route_schedule(index, departure_tick)
+	if schedule.is_empty():
+		return {"low": 0, "safe": false, "closed": true, "first_fatal": 0, "phases": ["铁路中断"], "arrival": "无法通行", "arrival_temp": 0, "traction": 0}
 	for i in range(schedule.size()):
 		var step_data = schedule[i]
 		var weather = step_data["weather"]
@@ -749,7 +932,7 @@ func forecast_route(index: int, departure_tick: int = -1) -> Dictionary:
 			phases.append(weather["name"])
 		traction += int(step_data["cost"])
 	var ending = schedule.back()["weather"]
-	return {"low": low, "safe": first_fatal == 0, "first_fatal": first_fatal, "phases": phases,
+	return {"low": low, "safe": first_fatal == 0, "closed": false, "first_fatal": first_fatal, "phases": phases,
 		"arrival": ending["name"], "arrival_temp": ending["outside"], "traction": traction}
 
 func has_safe_route(departure_tick: int = -1) -> bool:
@@ -1033,6 +1216,7 @@ func generate_world():
 		world_stations[CAPITAL_ID]["deposits"][id] = 12
 
 func advance_economy():
+	tick_infrastructure()
 	for city in world_stations.values():
 		for order in city["contracts"]:
 			if clock > int(order["deadline"]):
@@ -1197,7 +1381,7 @@ func trade_opportunities(item: String, desired: int = 5) -> Array:
 			var sell_value = market_quote(target, item, qty, false)
 			if sell_value <= buy_cost:
 				continue
-			var ticks = Planner.distance(world, source, target, engine_mode)
+			var ticks = Planner.distance(world, source, target, engine_mode, self)
 			result.append({"source": source, "target": target, "item": item, "qty": qty, "buy": buy_cost, "sell": sell_value, "margin": sell_value - buy_cost,
 				"max_buy": buy_cost - market_quote(source, item, qty - 1, true),
 				"min_sell": sell_value - market_quote(target, item, qty - 1, false),
@@ -1293,6 +1477,13 @@ func sell(id: String, qty: int):
 	record("出售 %s ×%d，获得 %dC。" % [Data.item_name(id), qty, pay])
 
 func contract(city_id: String, id: int) -> Dictionary:
+	if id <= -10000:
+		for project in infrastructure_projects:
+			if project["site"] == city_id and project["state"] == "materials":
+				for item in project["needs"]:
+					if Infra.request_id(project, item) == id and Infra.remaining(project, item) > 0:
+						return Infra.request(project, item)
+		return {}
 	if id <= -100:
 		return Development.request(world_stations.get(city_id, {}), id)
 	return CityEconomy.find(world_stations.get(city_id, {}), id)
@@ -1320,6 +1511,8 @@ func can_fulfill(id: int = -1, quantity: int = -1) -> bool:
 	if phase != "station" or current_weather()["fatal"]:
 		return false
 	var order = station["order"] if id == -1 else contract(station["id"], id)
+	if not order.is_empty() and order.get("infrastructure_project", false):
+		return can_contribute_infrastructure(order["project_id"], order["item"], order["qty"])
 	if not order.is_empty() and order.get("development_project", false):
 		return can_contribute_development(station["id"], order["item"], order["qty"])
 	if order.is_empty() or order["state"] != "accepted" or clock > int(order["deadline"]):
@@ -1331,6 +1524,9 @@ func fulfill(id: int = -1, quantity: int = -1):
 	if not can_fulfill(id, quantity):
 		return
 	var order = station["order"] if id == -1 else contract(station["id"], id)
+	if order.get("infrastructure_project", false):
+		contribute_infrastructure(order["project_id"], order["item"], order["qty"])
+		return
 	if order.get("development_project", false):
 		contribute_development(station["id"], order["item"], order["qty"])
 		return
@@ -1466,13 +1662,13 @@ func run_to_station():
 			break
 		step()
 
-const SAVE_FIELDS = ["inventory", "cars", "modules", "next_car_uid", "next_module_uid", "credits", "crew", "rep", "legs", "unlocked_blueprints", "unlocked_techs", "gather_left", "extra_gather", "clock", "wetness", "icing", "crew_health", "last_tick", "visited", "origin_id", "trade_delivered", "last_order", "shipments", "next_shipment_id", "research_project", "engine_mode", "heat_budget", "industry_limit", "business"]
+const SAVE_FIELDS = ["inventory", "cars", "modules", "next_car_uid", "next_module_uid", "credits", "crew", "rep", "legs", "unlocked_blueprints", "unlocked_techs", "gather_left", "extra_gather", "clock", "wetness", "icing", "crew_health", "last_tick", "visited", "origin_id", "trade_delivered", "last_order", "shipments", "next_shipment_id", "research_project", "engine_mode", "heat_budget", "industry_limit", "business", "tracks", "infrastructure_projects", "facilities", "depots", "next_infra_id", "infra_tick", "infra_revision"]
 
 func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 15, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 16, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1489,14 +1685,14 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 
 func load_campaign(path: String = SAVE_PATH) -> bool:
 	if not FileAccess.file_exists(path):
-		record("没有 V0.15 经营存档。")
+		record("没有 V0.16 经营存档。")
 		return false
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data = file.get_var(false)
 	file.close()
-	if not data is Dictionary or data.get("version") != 15 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
+	if not data is Dictionary or data.get("version") != 16 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
 		record("存档不兼容或已损坏。")
 		return false
 	for key in SAVE_FIELDS:
@@ -1507,6 +1703,8 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 		set(key, data[key])
 	rail_cache.clear()
 	rail_cache_context = ""
+	projection_cache.clear()
+	projection_clock = -1
 	world.nodes = data["nodes"]
 	world.edges = data["edges"]
 	world.front_offset = int(data["front_offset"])
@@ -1532,7 +1730,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	draft.clear()
 	initial_draft = false
 	generate_routes()
-	record("已读取 V0.15 经营存档。")
+	record("已读取 V0.16 经营存档。")
 	return true
 
 func end(success: bool, reason: String):

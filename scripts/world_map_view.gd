@@ -40,16 +40,26 @@ func _draw():
 		var b = project(game.world.nodes[edge["b"]]["pos"])
 		var adjacent = game.phase == "station" and game.station["id"] in [edge["a"], edge["b"]]
 		draw_line(a, b, Color("#101820"), 5.0, true)
-		var rail_color = Color("#8195a2")
-		if adjacent:
-			rail_color = Color("#e8be7b")
+		var track = game.track_profile(edge["a"], edge["b"], tick)
+		var rail_color = Color("#8195a2") if int(track["tier"]) == 1 else Color("#91d4c6")
+		if int(track["condition"]) <= 70:
+			rail_color = Color("#e8a34f")
+		if int(track["condition"]) == 0:
+			rail_color = Color("#eb6d78")
+		if adjacent and int(track["condition"]) > 0:
+			if int(track["condition"]) > 70:
+				rail_color = Color("#e8be7b")
 			for i in range(game.routes.size()):
 				var target_id = game.routes[i]["station"]["id"]
 				if target_id in [edge["a"], edge["b"]]:
 					if not game.forecast_route(i, tick)["safe"]:
 						rail_color = Color("#eb6d78")
 					break
-		draw_line(a, b, rail_color, 2.1, true)
+		draw_line(a, b, rail_color, 2.1 if int(track["tier"]) == 1 else 3.0, true)
+		if int(track["condition"]) == 0:
+			var mid = a.lerp(b, 0.5)
+			draw_line(mid - Vector2(5, 5), mid + Vector2(5, 5), Color("#f4b0ad"), 2.0)
+			draw_line(mid - Vector2(5, -5), mid + Vector2(5, -5), Color("#f4b0ad"), 2.0)
 	if planned.get("found", false):
 		for action in planned["actions"]:
 			if action["kind"] == "travel":

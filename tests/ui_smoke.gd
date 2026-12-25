@@ -12,13 +12,22 @@ func run():
 	await process_frame
 	var capital = Development.CAPITAL
 	assert(scene.game.station["id"] == capital and scene.game.routes.size() >= 2 and scene.game.outposts.is_empty())
-	for mode in ["map", "orders", "research", "module", "logistics", "energy", "stock", "economy", "network"]:
+	for mode in ["map", "orders", "research", "module", "logistics", "energy", "stock", "economy", "infrastructure", "network"]:
 		scene.action("center_mode", [mode])
 		await process_frame
 		assert(scene.center_mode == mode)
 	scene.action("network_item", ["wood"])
 	await process_frame
 	assert(scene.center_mode == "network" and scene.network_item == "wood")
+	scene.action("open_infrastructure", [capital])
+	await process_frame
+	assert(scene.center_mode == "infrastructure" and scene.infrastructure_city == capital)
+	scene.action("start_infrastructure", [capital + ":maintenance", "maintenance", capital])
+	await process_frame
+	assert(scene.game.infrastructure_projects.size() == 1)
+	scene.action("cancel_infrastructure", [scene.game.infrastructure_projects[0]["id"]])
+	await process_frame
+	assert(scene.game.infrastructure_projects.is_empty())
 	var destination_id = scene.game.routes[0]["station"]["id"]
 	scene.action("market_route", [capital, destination_id, "wood", 2, 100, 100])
 	await process_frame
@@ -142,5 +151,5 @@ func run():
 	await process_frame
 	assert(scene.game.outposts.has(capital) and scene.game.world_stations[capital]["development_progress"]["structure"] == 1 and scene.game.unlocked_blueprints.has("precision"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.15 UI SMOKE PASS")
+	print("V0.16 UI SMOKE PASS")
 	quit()

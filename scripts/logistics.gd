@@ -6,7 +6,7 @@ const Planner = preload("res://scripts/production_planner.gd")
 const MAX_PLANS = 12
 
 static func valid_endpoint(game, city: String, kind: String) -> bool:
-	return game.world_stations.has(city) and (kind == "market" or (kind == "base" and game.outposts.has(city)))
+	return game.world_stations.has(city) and (kind == "market" or (kind == "base" and game.outposts.has(city)) or (kind == "depot" and game.depots.has(city)))
 
 static func can_create(game, source: String, target: String, item: String, quantity: int, source_kind: String = "base", target_kind: String = "base", max_buy: int = 0, min_sell: int = 0) -> bool:
 	if game.phase == "ended" or not valid_endpoint(game, source, source_kind) or not valid_endpoint(game, target, target_kind) or source == target or not Data.ITEMS.has(item) or item == "power" or quantity < 1 or quantity > 30 or game.shipments.size() >= MAX_PLANS:
@@ -19,9 +19,13 @@ static func can_create(game, source: String, target: String, item: String, quant
 	return true
 
 static func source_available(game, city: String, kind: String, item: String) -> int:
+	if kind == "depot":
+		return game.depot_stock(city, item)
 	return game.outposts[city].stock(item) if kind == "base" else game.market_available(city, item)
 
 static func target_space(game, city: String, kind: String, item: String) -> int:
+	if kind == "depot":
+		return game.depot_free(city)
 	return game.outposts[city].cargo_free() if kind == "base" else maxi(0, City.MARKET_LIMIT - int(game.world_stations[city]["market"][item]))
 
 static func market_buy_qty(game, plan: Dictionary, limit: int) -> int:
@@ -68,6 +72,8 @@ static func service(game) -> int:
 		plan["onboard"] -= qty
 		if plan["target_kind"] == "base":
 			game.outposts[here].inventory[plan["item"]] += qty
+		elif plan["target_kind"] == "depot":
+			game.depots[here][plan["item"]] += qty
 		else:
 			# The consignment already occupies cargo slots. Move it into ordinary
 			# stock only for the synchronous, actual sale, then verify settlement.
@@ -97,6 +103,8 @@ static func service(game) -> int:
 			continue
 		if plan["source_kind"] == "base":
 			game.outposts[here].inventory[plan["item"]] -= qty
+		elif plan["source_kind"] == "depot":
+			game.depots[here][plan["item"]] -= qty
 		else:
 			if not game.can_buy(plan["item"], qty):
 				continue
@@ -114,5 +122,5 @@ static func suggestion(game, plan: Dictionary) -> Dictionary:
 	var target: String = plan["target"] if int(plan["onboard"]) > 0 else plan["source"]
 	var here: String = game.destination["id"] if game.phase == "travel" else game.station["id"]
 	var result = game.rail_plan(target).duplicate(true)
-	result["distance"] = Planner.distance(game.world, here, target, game.engine_mode) + (game.remaining if game.phase == "travel" else 0)
+	result["distance"] = Planner.distance(game.world, here, target, game.engine_mode, game) + (game.remaining if game.phase == "travel" else 0)
 	return result
