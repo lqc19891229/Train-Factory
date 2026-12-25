@@ -37,8 +37,12 @@ static func initialize(city: Dictionary, ordinal: int):
 	city["population"] = 80 + ordinal * 4
 	city["development"] = 1
 	city["delivered"] = 0
+	city["construction_bonus"] = 0
 	city["treasury"] = 240 + ordinal * 5
 	city["order_serial"] = 0
+	city["contracts"] = []
+	city["contract_history"] = []
+	city["ordinal"] = ordinal
 	city["order"] = {}
 	city["order_done"] = true
 	city["next_order"] = 0
@@ -50,35 +54,80 @@ static func initialize(city: Dictionary, ordinal: int):
 		city["market"][id] = 0
 	issue_order(city, 0)
 
+const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "urgent": "紧急补给", "supply": "长期供应", "construction": "城邦建设", "relief": "救援物资"}
+
+static func sync_summary(city: Dictionary):
+	city["order"] = {}
+	for order in city["contracts"]:
+		if order["state"] == "accepted":
+			city["order"] = order
+			break
+	if city["order"].is_empty() and not city["contracts"].is_empty():
+		city["order"] = city["contracts"][0]
+	city["order_done"] = city["contracts"].is_empty()
+
+static func find(city: Dictionary, id: int) -> Dictionary:
+	for order in city.get("contracts", []):
+		if order["id"] == id:
+			return order
+	return {}
+
 static func issue_order(city: Dictionary, tick: int):
-	if not city["order_done"] and not city["order"].is_empty():
-		return
 	if tick < int(city["next_order"]):
 		return
-	var chosen = ""
-	var best_need = 0
-	var demand: Array = city["demand"]
-	var serial = int(city["order_serial"])
-	for i in range(demand.size()):
-		var id = demand[(i + serial) % demand.size()]
-		var quantity = int(city["market"].get(id, 0))
-		var deficit = maxi(0, 3 + int(city["development"]) - quantity) if quantity <= 1 else 0
-		if deficit > best_need:
-			chosen = id
-			best_need = deficit
-	if chosen == "":
-		return
-	var qty = mini(2 + int(city["development"]), best_need)
-	var pay = (int(Data.ITEMS[chosen]["price"]) + 5) * qty + 10
-	if int(city["treasury"]) < pay:
-		return
-	city["order_serial"] = serial + 1
-	city["order"] = {"id": serial + 1, "item": chosen, "qty": qty, "pay": pay, "rep": 2,
-		"issued": tick, "deadline": tick + 14 + int(city["development"]) * 2}
-	city["order_done"] = false
+	while city["contracts"].size() < 2:
+		var serial = int(city["order_serial"])
+		var kinds = ["purchase", "urgent", "supply", "construction", "relief", "industrial"]
+		var kind: String = "industrial" if serial == 0 else kinds[(serial - 1 + int(city["ordinal"])) % kinds.size()]
+		var choices: Array = city["demand"].duplicate()
+		if kind == "purchase":
+			choices = ["coal", "wood", "scrap", "steel"]
+		elif kind == "construction":
+			choices = ["structure", "insulation", "repair"]
+		elif kind in ["urgent", "relief"]:
+			choices = ["ration", "medkit", "water", "fuel_pack"]
+		var chosen = ""
+		var best_need = 0
+		for i in range(choices.size()):
+			var item: String = choices[(i + serial) % choices.size()]
+			var occupied = false
+			for live in city["contracts"]:
+				if live["item"] == item:
+					occupied = true
+			if occupied:
+				continue
+			var deficit = maxi(0, 4 + int(city["development"]) - int(city["market"].get(item, 0)))
+			if deficit > best_need:
+				best_need = deficit
+				chosen = item
+		if chosen == "":
+			break
+		var qty = mini(2 + int(city["development"]), best_need)
+		var installments = 2 if kind == "supply" else 1
+		var bonus = 10 if kind in ["urgent", "relief"] else 5
+		var pay = (int(Data.ITEMS[chosen]["price"]) + bonus) * qty + 10
+		if int(city["treasury"]) - reserved(city) < pay * installments:
+			break
+		city["order_serial"] = serial + 1
+		var duration = 9 if kind in ["urgent", "relief"] else (20 if kind == "supply" else 14 + int(city["development"]) * 2)
+		city["contracts"].append({"id": serial + 1, "item": chosen, "qty": qty, "pay": pay, "rep": 3 if kind in ["urgent", "relief", "construction"] else 2,
+			"issued": tick, "deadline": tick + duration, "kind": kind, "state": "open", "remaining": installments})
+	sync_summary(city)
 
 static func reserved(city: Dictionary) -> int:
-	return 0 if city["order_done"] or city["order"].is_empty() else int(city["order"]["pay"])
+	var total = 0
+	for order in city.get("contracts", []):
+		total += int(order["pay"]) * int(order["remaining"])
+	return total
+
+static func archive(city: Dictionary, order: Dictionary, status: String):
+	order["was_accepted"] = order["state"] == "accepted"
+	order["state"] = status
+	city["contract_history"].append(order.duplicate(true))
+	if city["contract_history"].size() > 12:
+		city["contract_history"].pop_front()
+	city["contracts"].erase(order)
+	sync_summary(city)
 
 static func consume_and_produce(city: Dictionary):
 	var market: Dictionary = city["market"]
@@ -106,21 +155,31 @@ static func consume_and_produce(city: Dictionary):
 	for id in city["demand"]:
 		market[id] = maxi(0, int(market[id]) - 1)
 
-static func tick_city(city: Dictionary, tick: int):
-	if not city["order_done"] and tick > int(city["order"]["deadline"]):
-		city["order_done"] = true
-		city["order"] = {}
-		city["next_order"] = tick + 2
+static func tick_city(city: Dictionary, tick: int) -> int:
+	var missed = 0
+	for order in city["contracts"].duplicate():
+		if tick > int(order["deadline"]):
+			if order["state"] == "accepted":
+				missed += 1
+			archive(city, order, "expired")
+			city["next_order"] = tick + 2
 	if tick % PULSE == 0:
 		consume_and_produce(city)
 	issue_order(city, tick)
+	return missed
 
-static func fulfill(city: Dictionary, tick: int):
-	var order: Dictionary = city["order"]
+static func fulfill(city: Dictionary, tick: int, order: Dictionary):
 	city["treasury"] -= int(order["pay"])
 	city["market"][order["item"]] = mini(MARKET_LIMIT, int(city["market"][order["item"]]) + int(order["qty"]))
 	city["delivered"] += 1
-	city["development"] = mini(4, 1 + int(city["delivered"]) / 3)
-	city["population"] += 3
-	city["order_done"] = true
-	city["next_order"] = tick + 3
+	if order["kind"] == "construction":
+		city["construction_bonus"] += 1
+	city["development"] = mini(4, 1 + int(city["delivered"]) / 3 + int(city["construction_bonus"]))
+	city["population"] += 6 if order["kind"] == "relief" else 3
+	order["remaining"] -= 1
+	if int(order["remaining"]) > 0:
+		order["deadline"] = tick + 14
+	else:
+		archive(city, order, "completed")
+		city["next_order"] = tick + 3
+	sync_summary(city)
