@@ -4,6 +4,7 @@ const CityEconomy = preload("res://scripts/city_economy.gd")
 const Data = preload("res://scripts/game_data.gd")
 const State = preload("res://scripts/run_state.gd")
 const Regions = preload("res://scripts/regions.gd")
+const Infra = preload("res://scripts/infrastructure.gd")
 const Rail = preload("res://scripts/rail_planner.gd")
 const Weather = preload("res://scripts/weather.gd")
 var failures = 0
@@ -857,7 +858,7 @@ func regional_network_v15_test():
 						link = edge
 				check(not link.is_empty(), "actual railway edge")
 				if not link.is_empty():
-					var schedule = Rail.schedule(game.world_stations[here], game.world_stations[action["to"]], link["ticks"], game.engine_mode, game.unlocked_techs, tick, game.world.front_offset)
+					var schedule = Rail.schedule(game.world_stations[here], game.world_stations[action["to"]], game.rail_base_ticks(here, action["to"], tick), game.engine_mode, game.unlocked_techs, tick, game.world.front_offset, link["ticks"])
 					check(schedule.size() == int(action["arrival"]) - tick, "forecast duration matches schedule")
 					for step in schedule:
 						check(step["impact"].is_empty(), "planned leg never bypasses lethal ice rain")
@@ -920,6 +921,95 @@ func market_logistics_v15_test():
 	for opportunity in game.trade_opportunities("wood"):
 		check(opportunity["margin"] == opportunity["sell"] - opportunity["buy"] and opportunity["margin"] > 0 and opportunity["qty"] <= game.market_available(opportunity["source"], "wood"), "market opportunities use physical stock and positive spread")
 
+func infrastructure_test():
+	var game = new_game(36)
+	var protected_count = 0
+	for track in game.tracks.values():
+		protected_count += 1 if track["protected"] else 0
+	check(game.tracks.size() == game.world.edges.size() and protected_count == game.world.nodes.size() - 1, "each railway has condition and connected protection tree")
+	var neighbor = game.routes[0]["station"]["id"]
+	var key = Infra.key("start", neighbor)
+	var track = game.tracks[key]
+	var lethal = -1
+	for t in range(1, Weather.CYCLE + 1):
+		if Infra.edge_fatal(game.world, track, t):
+			lethal = t
+			break
+	check(lethal > 0, "edge has actual ice rain")
+	if lethal <= 0:
+		return
+	var sample = track.duplicate(true)
+	sample["ice_active"] = false
+	check(Infra.damage_step(sample, game.world, lethal) and sample["condition"] == 72, "first ice event damages track")
+	check(not Infra.damage_step(sample, game.world, lethal) and sample["condition"] == 72, "same event cannot damage twice")
+	sample["ice_active"] = false
+	sample["tier"] = 2
+	Infra.damage_step(sample, game.world, lethal)
+	check(sample["condition"] == 56, "reinforced track takes less damage")
+	sample["condition"] = 16
+	sample["protected"] = true
+	sample["ice_active"] = false
+	Infra.damage_step(sample, game.world, lethal)
+	check(sample["condition"] == 15 and Infra.ticks(sample) > 0, "structural backbone stays connected")
+	track["condition"] = 0
+	game.invalidate_infrastructure()
+	check(game.route_duration(0) == 0 and game.route_schedule(0).is_empty() and not game.can_depart(0), "closed route cannot depart")
+	track["condition"] = 60
+	game.invalidate_infrastructure()
+	check(game.rail_base_ticks("start", neighbor) > track["ticks"], "damage increases traversal time")
+	check(game.start_infrastructure(key, "repair", "start") and not game.start_infrastructure(key, "repair", neighbor), "one active project per edge")
+	var project = game.infrastructure_projects[0]
+	game.inventory["steel"] = 6
+	game.inventory["repair"] = 2
+	check(game.contribute_infrastructure(project["id"], "steel", 1) and game.stock("steel") == 5, "partial material delivery consumes stock")
+	var request = Infra.request_id(project, "steel")
+	check(game.contract("start", request)["qty"] == 2 and game.contract(neighbor, request).is_empty(), "industrial planner sees only outstanding project materials at delivery site")
+	game.cancel_infrastructure(project["id"])
+	check(not game.infrastructure_project(project["id"]).is_empty(), "committed construction cannot be cancelled")
+	check(game.contribute_infrastructure(project["id"], "steel", 2) and game.contribute_infrastructure(project["id"], "repair", 1), "finish material delivery")
+	check(project["state"] == "building" and project["work_left"] == 2, "crew waits for world clock")
+	game.tick_infrastructure()
+	check(project["work_left"] == 2, "no double progress at current clock")
+	# Fixture advances only infrastructure clock: player survival is tested separately.
+	game.clock = lethal
+	game.infra_tick = lethal - 1
+	game.tick_infrastructure()
+	check(project["paused"] and project["work_left"] == 2, "ice rain suspends public construction")
+	var rep = game.rep
+	for _step in range(Weather.CYCLE):
+		game.clock += 1
+		game.tick_infrastructure()
+		if project["state"] == "completed":
+			break
+	check(project["state"] == "completed" and track["condition"] == 100 and game.rep == rep + 1, "safe autonomous crew restores track")
+	# The depot is built through normal material actions while safely parked.
+	while game.current_weather()["fatal"]:
+		game.clock += 1
+		game.tick_infrastructure()
+	check(game.start_infrastructure("start:depot", "depot", "start"), "register public depot")
+	var depot = game.infrastructure_projects.back()
+	for item in depot["needs"]:
+		game.inventory[item] = depot["needs"][item] + 1
+		check(game.contribute_infrastructure(depot["id"], item, depot["needs"][item]), "deliver depot material")
+	for _step in range(Weather.CYCLE):
+		game.clock += 1
+		game.tick_infrastructure()
+		if depot["state"] == "completed":
+			break
+	check(game.has_facility("start", "depot") and game.depot_free("start") == 60, "depot constructed with its own inventory")
+	game.inventory["wood"] = 8
+	check(game.can_depot_transfer("start", "wood", 5, true), "physical depot deposit available")
+	game.depot_transfer("start", "wood", 5, true)
+	check(game.depot_stock("start", "wood") == 5 and game.stock("wood") == 3 and game.depot_free("start") == 55, "depot capacity and physical transfer")
+	check(game.create_shipment("start", neighbor, "wood", 4, "depot", "market", 0, 100), "public depot logistics endpoint")
+	game.service_logistics()
+	check(game.shipments[0]["onboard"] == 4 and game.depot_stock("start", "wood") == 1 and game.stock("wood") == 3, "depot shipment physically loads isolated manifest")
+	var path = "user://tf16_infrastructure_%d.save" % Time.get_ticks_usec()
+	check(game.save_campaign(path), "save infrastructure")
+	var restored = new_game(77)
+	check(restored.load_campaign(path) and restored.tracks == game.tracks and restored.infrastructure_projects == game.infrastructure_projects and restored.depots == game.depots and restored.facilities == game.facilities and restored.shipments == game.shipments, "tracks, facilities, projects and freight survive save/load")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
 func _initialize():
 	catalog_test()
 	weather_test()
@@ -931,6 +1021,7 @@ func _initialize():
 	industrial_economy_v14_test()
 	regional_network_v15_test()
 	market_logistics_v15_test()
+	infrastructure_test()
 	heat_and_alternatives()
 	economy_test()
 	contract_lifecycle_test()
@@ -941,5 +1032,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.15 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.16 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
