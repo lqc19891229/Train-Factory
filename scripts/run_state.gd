@@ -1,4 +1,6 @@
 extends RefCounted
+const Cargo = preload("res://scripts/cargo.gd")
+const Logistics = preload("res://scripts/logistics.gd")
 const Data = preload("res://scripts/game_data.gd")
 const Weather = preload("res://scripts/weather.gd")
 const BASE_POWER_CAPACITY = 80
@@ -7,10 +9,10 @@ const CityEconomy = preload("res://scripts/city_economy.gd")
 const Planner = preload("res://scripts/production_planner.gd")
 const Queue = preload("res://scripts/production_queue.gd")
 const Outpost = preload("res://scripts/outpost.gd")
-const SAVE_PATH = "user://train_factory_v10_campaign.save"
+const SAVE_PATH = "user://train_factory_v11_campaign.save"
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v10.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v11.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -53,6 +55,8 @@ var fatal_position: Variant = null
 var fatal_weather: Dictionary = {}
 var outposts: Dictionary = {}
 var trade_delivered = 0
+var shipments: Array = []
+var next_shipment_id = 1
 
 
 func _init(file_path: String = ARCHIVE_PATH):
@@ -90,6 +94,8 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	credits = 145
 	crew = 6
 	outposts.clear()
+	shipments.clear()
+	next_shipment_id = 1
 	trade_delivered = 0
 	clock = 0
 	wetness = 0
@@ -161,6 +167,72 @@ func stock(id: String) -> int:
 
 func change_stock(id: String, delta: int):
 	inventory[id] = clampi(stock(id) + delta, 0, power_capacity()) if id == "power" else stock(id) + delta
+
+func cargo_capacity() -> int:
+	var total = 0
+	for car in cars:
+		total += int(Data.CARRIAGES[car["id"]]["cargo"])
+	return total
+
+func freight_onboard() -> int:
+	var total = 0
+	for plan in shipments:
+		total += int(plan["onboard"])
+	return total
+
+func cargo_used() -> int:
+	return Cargo.used(inventory) + freight_onboard()
+
+func cargo_free() -> int:
+	return maxi(0, cargo_capacity() - cargo_used())
+
+func can_create_shipment(source: String, target: String, item: String, qty: int) -> bool:
+	return Logistics.can_create(self, source, target, item, qty)
+
+func create_shipment(source: String, target: String, item: String, qty: int) -> bool:
+	if not can_create_shipment(source, target, item, qty):
+		return false
+	shipments.append({"id": next_shipment_id, "source": source, "target": target, "item": item, "qty": qty, "onboard": 0, "delivered": 0, "enabled": true})
+	next_shipment_id += 1
+	record("建立循环物流计划：%s → %s，%s ×%d" % [world_stations[source]["name"], world_stations[target]["name"], Data.item_name(item), qty])
+	return true
+
+func service_logistics():
+	if phase == "station" and not current_weather().get("fatal", false):
+		Logistics.service(self)
+
+func toggle_shipment(id: int):
+	if phase == "ended":
+		return
+	for plan in shipments:
+		if plan["id"] == id:
+			plan["enabled"] = not plan["enabled"]
+			return
+
+func cancel_shipment(id: int):
+	if phase != "station":
+		return
+	for plan in shipments.duplicate():
+		if plan["id"] == id:
+			# Cargo already occupies train slots; release the consignment into ordinary stock.
+			change_stock(plan["item"], int(plan["onboard"]))
+			shipments.erase(plan)
+			record("取消物流 #%d · 未交付货物转入列车库存" % id)
+			return
+
+func shipment_suggestion(plan: Dictionary) -> Dictionary:
+	return Logistics.suggestion(self, plan)
+
+func specialize_outpost(city_id: String, industry: String) -> bool:
+	if not can_edit_outpost(city_id) or (industry != "general" and not Data.INDUSTRIES.has(industry)) or credits < 20:
+		return false
+	var base = outposts[city_id]
+	if base.specialization == industry:
+		return false
+	credits -= 20
+	base.specialization = industry
+	record("地下工厂专业化改造完成 · 20C")
+	return true
 
 func allocated() -> int:
 	var total = 0
@@ -384,13 +456,13 @@ func has_icebreaker() -> bool:
 	return false
 
 func can_collect(id: String) -> bool:
-	return phase == "station" and gather_left > 0 and int(station["deposits"].get(id, 0)) > 0 and gather_rate() > 0
+	return phase == "station" and gather_left > 0 and int(station["deposits"].get(id, 0)) > 0 and gather_rate() > 0 and cargo_free() > 0
 
 func collect(id: String):
 	if not can_collect(id):
 		return
 	var weather = current_weather()
-	var amount = mini(gather_rate(), int(station["deposits"][id]))
+	var amount = mini(cargo_free(), mini(gather_rate(), int(station["deposits"][id])))
 	if weather["thaw"]:
 		change_stock("power", -2)
 	gather_left -= 1
@@ -427,7 +499,7 @@ func set_recipe(uid: int, recipe_index: int):
 		return
 	var list = Data.MODULES[modules[uid]["id"]]["recipes"]
 	if recipe_index >= 0 and recipe_index < list.size():
-		Queue.clear(modules[uid])
+		Queue.clear_chains(modules, uid)
 		modules[uid]["recipe"] = recipe_index
 		modules[uid]["material_mode"] = -1
 		modules[uid]["last"] = "配方已设置 · 自动替代"
@@ -441,7 +513,7 @@ func set_material_mode(uid: int, mode: int):
 	var plans = Data.material_plans(recipe)
 	if mode < -1 or mode >= plans.size():
 		return
-	Queue.clear(modules[uid])
+	Queue.clear_chains(modules, uid)
 	modules[uid]["material_mode"] = mode
 	modules[uid]["last"] = "用料已设置：自动替代" if mode == -1 else "用料已设置：" + str(plans[mode]["name"])
 
@@ -600,6 +672,8 @@ func _execute_recipe_once(recipe: Dictionary, plans: Array, mode: int, available
 	var charge = int(recipe["output"].get("power", 0))
 	if charge > 0 and int(available.get("power", 0)) + charge > power_capacity():
 		return -3
+	if Cargo.used(available) + freight_onboard() + Cargo.delta(plans[plan_index]["input"], recipe["output"]) > cargo_capacity():
+		return -4
 	available["power"] -= energy
 	for id in plans[plan_index]["input"]:
 		available[id] = int(available.get(id, 0)) - int(plans[plan_index]["input"][id])
@@ -610,6 +684,8 @@ func _execute_recipe_once(recipe: Dictionary, plans: Array, mode: int, available
 func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> Dictionary:
 	var module = modules[uid]
 	var recipe = recipe_for(uid)
+	if not Queue.ready(module, Queue.stages(modules)):
+		return {"count": 0, "uses": {}, "status": "上游工序尚未完成"}
 	max_jobs = Queue.limit(module, max_jobs)
 	if module.get("queue_mode", false) and max_jobs == 0 and module.get("queue", []).is_empty():
 		return {"count": 0, "uses": {}, "status": "计划完成 · 待机"}
@@ -620,7 +696,7 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 	for _worker in range(max_jobs):
 		var plan_index = _execute_recipe_once(recipe, plans, int(module["material_mode"]), available, reserve)
 		if plan_index < 0:
-			status = "缺少原料" if plan_index == -1 else ("电力不足 · 保留牵引" if plan_index == -2 else "储电容量不足 · 停止发电")
+			status = "缺少原料" if plan_index == -1 else ("电力不足 · 保留牵引" if plan_index == -2 else ("储电容量不足 · 停止发电" if plan_index == -3 else "货舱已满 · 暂停生产"))
 			break
 		uses[plan_index] = int(uses.get(plan_index, 0)) + 1
 		completed += 1
@@ -925,7 +1001,7 @@ func outpost_recipe(city_id: String, uid: int, index: int):
 		return
 	var module = base.modules[uid]
 	if index >= 0 and index < Data.MODULES[module["id"]]["recipes"].size():
-		Queue.clear(module)
+		Queue.clear_chains(base.modules, uid)
 		module["recipe"] = index
 		module["material_mode"] = -1
 
@@ -938,7 +1014,7 @@ func outpost_material(city_id: String, uid: int, index: int):
 	var module = base.modules[uid]
 	var recipes = Data.MODULES[module["id"]]["recipes"]
 	if not recipes.is_empty() and index >= -1 and index < Data.material_plans(recipes[module["recipe"]]).size():
-		Queue.clear(module)
+		Queue.clear_chains(base.modules, uid)
 		module["material_mode"] = index
 
 func outpost_workers(city_id: String, uid: int, delta: int):
@@ -961,8 +1037,8 @@ func can_transfer(city_id: String, id: String, qty: int, to_base: bool) -> bool:
 		return false
 	var base = outposts[city_id]
 	if to_base:
-		return stock(id) >= qty and (id != "power" or base.stock(id) + qty <= base.power_capacity())
-	return base.stock(id) >= qty and (id != "power" or stock(id) + qty <= power_capacity())
+		return stock(id) >= qty and (base.stock(id) + qty <= base.power_capacity() if id == "power" else qty <= base.cargo_free())
+	return base.stock(id) >= qty and (stock(id) + qty <= power_capacity() if id == "power" else qty <= cargo_free())
 
 func transfer(city_id: String, id: String, qty: int, to_base: bool):
 	if not can_transfer(city_id, id, qty, to_base):
@@ -1013,7 +1089,7 @@ func sell_price(id: String) -> int:
 	return trade_quote(id, 1, false)
 
 func can_buy(id: String, qty: int) -> bool:
-	return phase == "station" and Data.ITEMS.has(id) and qty > 0 and int(station["market"].get(id, 0)) >= qty and credits >= trade_quote(id, qty, true) and (id != "power" or stock(id) + qty <= power_capacity())
+	return phase == "station" and Data.ITEMS.has(id) and qty > 0 and int(station["market"].get(id, 0)) >= qty and credits >= trade_quote(id, qty, true) and (stock(id) + qty <= power_capacity() if id == "power" else qty <= cargo_free())
 
 func can_sell(id: String, qty: int) -> bool:
 	return phase == "station" and Data.ITEMS.has(id) and qty > 0 and stock(id) >= qty and int(station["market"].get(id, 0)) + qty <= (100 if id == "power" else CityEconomy.MARKET_LIMIT) and int(station["treasury"]) - CityEconomy.reserved(station) >= trade_quote(id, qty, false)
@@ -1083,9 +1159,11 @@ func queue_contract(city_id: String, id: int, location: String = "train") -> boo
 	if not plan.get("can_queue", false):
 		return false
 	var target_modules = modules if location == "train" else outposts[location].modules
-	var module = target_modules[plan["uid"]]
-	Queue.enqueue(module, plan["recipe"], plan["mode"], plan["jobs"], city_id + ":" + str(id) + ":" + str(order["remaining"]))
-	record("已加入生产队列：%s ×%d 批" % [Data.item_name(order["item"]), plan["jobs"]])
+	var key = city_id + ":" + str(id) + ":" + str(order["remaining"])
+	for stage in plan["steps"]:
+		var module = target_modules[stage["uid"]]
+		Queue.enqueue(module, stage["recipe"], stage["mode"], stage["jobs"], key, stage["stage"])
+	record("多级生产计划：%s · %d 道工序 / %d 批" % [Data.item_name(order["item"]), plan["steps"].size(), plan["total_jobs"]])
 	return true
 
 func clear_production_queue(location: String, uid: int):
@@ -1093,7 +1171,7 @@ func clear_production_queue(location: String, uid: int):
 		return
 	var target_modules = modules if location == "train" else outposts[location].modules
 	if target_modules.has(uid):
-		Queue.clear(target_modules[uid])
+		Queue.clear_chains(target_modules, uid)
 
 func route_cost(index: int) -> int:
 	return int(forecast_route(index)["traction"])
@@ -1145,7 +1223,7 @@ func arrive():
 	phase = "station"
 	record("抵达 %s。可补给、采集、交易与交付订单。" % station["name"])
 	generate_routes()
-	
+	service_logistics()
 
 func run_to_station():
 	# The bound prevents an accidental loop if the phase changes.
@@ -1154,13 +1232,13 @@ func run_to_station():
 			break
 		step()
 
-const SAVE_FIELDS = ["inventory", "cars", "modules", "next_car_uid", "next_module_uid", "credits", "crew", "rep", "legs", "unlocked_blueprints", "unlocked_techs", "gather_left", "extra_gather", "clock", "wetness", "icing", "crew_health", "last_tick", "visited", "origin_id", "trade_delivered", "last_order"]
+const SAVE_FIELDS = ["inventory", "cars", "modules", "next_car_uid", "next_module_uid", "credits", "crew", "rep", "legs", "unlocked_blueprints", "unlocked_techs", "gather_left", "extra_gather", "clock", "wetness", "icing", "crew_health", "last_tick", "visited", "origin_id", "trade_delivered", "last_order", "shipments", "next_shipment_id"]
 
 func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 10, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 11, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1177,14 +1255,14 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 
 func load_campaign(path: String = SAVE_PATH) -> bool:
 	if not FileAccess.file_exists(path):
-		record("没有 V0.10 经营存档。")
+		record("没有 V0.11 经营存档。")
 		return false
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data = file.get_var(false)
 	file.close()
-	if not data is Dictionary or data.get("version") != 10 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
+	if not data is Dictionary or data.get("version") != 11 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
 		record("存档不兼容或已损坏。")
 		return false
 	for key in SAVE_FIELDS:
@@ -1218,7 +1296,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	draft.clear()
 	initial_draft = false
 	generate_routes()
-	record("已读取 V0.10 经营存档。")
+	record("已读取 V0.11 经营存档。")
 	return true
 
 func end(success: bool, reason: String):
