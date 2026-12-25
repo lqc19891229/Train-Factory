@@ -5,6 +5,8 @@ const TrainView = preload("res://scripts/train_view.gd")
 const WorldMapView = preload("res://scripts/world_map_view.gd")
 const Weather = preload("res://scripts/weather.gd")
 const CarriageGrid = preload("res://scripts/carriage_grid.gd")
+const Development = preload("res://scripts/city_development.gd")
+var development_city = Development.CAPITAL
 const CityEconomy = preload("res://scripts/city_economy.gd")
 var plan_city = ""
 var plan_id = -1
@@ -194,7 +196,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.11  /  产业链物流", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.12  /  城邦发展", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -226,6 +228,11 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
+	if method == "open_development":
+		development_city = str(args[0])
+		center_mode = "development"
+		refresh(true)
+		return
 	if method == "logistics_select":
 		match str(args[0]):
 			"source": logistics_source = str(args[1])
@@ -309,6 +316,7 @@ func action(method: String, args: Array):
 		center_mode = "map"
 		map_preview = 0
 		selected_station_id = game.station["id"]
+		development_city = game.station["id"]
 		selected_base_city = game.station["id"]
 		selected_base_uid = -1
 		left_mode = "station"
@@ -424,7 +432,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.11  ·  产业链物流 / %s" % phase_text
+	header_sub.text = "V0.12  ·  城邦发展 / %s" % phase_text
 	header_stats.text = "%dC · 电力%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -465,8 +473,13 @@ func resource_group_changed(index: int, market: bool):
 
 func render_goal(parent: Node):
 	var goal = card(parent, GOLD)
-	label(goal, "企业发展 · " + game.stage_name(), 17, GOLD)
+	label(goal, "铁路工业集团 · " + game.stage_name(), 17, GOLD)
 	label(goal, "已行驶 %d 航段 · 已完成 %d 单 · 声望 %d" % [game.legs, game.trade_delivered, game.rep], 13, MUTED)
+	var developed = 0
+	for city in game.world_stations.values():
+		developed += int(city["development"]) - 1
+	label(goal, "城邦发展里程碑 %d / %d" % [developed, game.world_stations.size() * 3], 14, GOLD)
+	button(goal, "城邦发展网络", "open_development", [game.station["id"]])
 	label(goal, "资产：%d 节车厢 / %d 个地下据点" % [game.cars.size(), game.outposts.size()], 16, ACCENT)
 	for id in game.outposts:
 		var base = game.outposts[id]
@@ -553,6 +566,9 @@ func render_station():
 	label(st, game.station["name"], 21)
 	label(st, game.station["kind"] + " · " + str(game.station.get("faction", "铁路联盟")) + "\n" + game.station["desc"], 14, MUTED)
 	label(st, "%s · 人口%d · 发展等级%d" % [game.station["city_type"], game.station["population"], game.station["development"]], 14, ACCENT)
+	button(st, "查看城邦发展", "open_development", [game.station["id"]], true, true)
+	if game.station["id"] == Development.CAPITAL:
+		button(st, "联邦首府科研中心", "center_mode", ["research"])
 	button(st, "管理本城据点" if game.outposts.has(game.station["id"]) else "查看地下工业用地", "open_base", [game.station["id"]], true, true)
 	label(st, "剩余采集 %d 次 · 当前作业最多 %d 件" % [game.gather_left, mini(game.gather_rate(), game.cargo_free())], 15, GOLD)
 	var climate = game.current_weather()
@@ -642,7 +658,7 @@ func render_world_map():
 	button(row, "−", "map_preview", [-1], map_preview > 0)
 	label(row, "现在" if map_preview == 0 else "+%d 回合" % map_preview, 15, GOLD)
 	button(row, "+", "map_preview", [1], map_preview < 8)
-	label(box, "冰雨沿局部走廊移动。琥珀色预警区须撤离；红色禁区进入即失败；蓝色解冻区需破冰。金色站点代表已购据点。", 13, MUTED)
+	label(box, "冰雨沿局部走廊移动。琥珀色预警区须撤离；红色禁区进入即失败；蓝色解冻区需破冰。金色站点代表已购据点，首府以金环标示。", 13, MUTED)
 	var map_view = WorldMapView.new()
 	map_view.setup(game, map_preview, selected_station_id, selected_font)
 	map_view.node_selected.connect(Callable(self, "select_map_node"), CONNECT_DEFERRED)
@@ -663,6 +679,9 @@ func render_world_map():
 	for id in target["products"]:
 		products.append(Data.item_name(id))
 	label(box, "特色产业：" + " / ".join(products) + " · NPC库存按时钟发展", 13, ACCENT)
+	button(box, "查看发展路线", "open_development", [selected_station_id], true, true)
+	var milestone = game.city_development(selected_station_id)
+	label(box, "下一里程碑：" + str(milestone.get("name", "全部完成")), 14, GOLD)
 	button(box, "查看地下据点" if game.outposts.has(selected_station_id) else "查看地下用地", "open_base", [selected_station_id])
 	label(box, "时钟 %d：%s  %d°C" % [game.clock + map_preview, weather["name"], weather["outside"]], 14, ACCENT)
 	var deposits: Array[String] = []
@@ -695,11 +714,16 @@ func render_world_map():
 func render_center():
 	var navigation = hbox(center_content)
 	button(navigation, "铁路地图", "center_mode", ["map"], true, center_mode == "map")
-	button(navigation, "车厢管理", "center_mode", ["module"], true, center_mode in ["module", "car", "build"])
+	button(navigation, "城邦发展", "open_development", [development_city], true, center_mode == "development")
 	button(navigation, "工业合同", "center_mode", ["orders"], true, center_mode in ["orders", "plan"])
-	button(navigation, "地下据点", "open_base", [game.station["id"]], true, center_mode == "base")
 	button(navigation, "物流", "center_mode", ["logistics"], true, center_mode == "logistics")
-	button(navigation, "研究", "center_mode", ["research"], true, center_mode == "research")
+	var management = hbox(center_content)
+	button(management, "车厢管理", "center_mode", ["module"], true, center_mode in ["module", "car", "build"])
+	button(management, "地下据点", "open_base", [game.station["id"]], true, center_mode == "base")
+	button(management, "首府科研", "center_mode", ["research"], true, center_mode == "research")
+	if center_mode == "development":
+		render_development()
+		return
 	if center_mode == "logistics":
 		render_logistics()
 		return
@@ -974,6 +998,11 @@ func render_right():
 		button(result, "读取经营存档", "load_campaign", [], FileAccess.file_exists(RunState.SAVE_PATH), true)
 		button(result, "开始新经营", "start", [])
 		return
+	section(right_content, "城市发展")
+	var project = game.city_development(game.station["id"])
+	var dev = card(right_content, GOLD)
+	label(dev, "等级 %d/4 · %s" % [game.station["development"], project.get("name", "发展完成")], 15, GOLD)
+	button(dev, "建设物资与发展路线", "open_development", [game.station["id"]], true, true)
 	section(right_content, "城邦采购合同")
 	for order in game.station["contracts"]:
 		render_contract_card(right_content, game.station, order, false)
@@ -1009,6 +1038,15 @@ func render_contract_card(parent: Node, city: Dictionary, order: Dictionary, sho
 	var panel = card(parent, ACCENT if order["state"] == "accepted" else STROKE)
 	if show_city:
 		label(panel, city["name"] + " · " + city["city_type"], 15)
+	if order.get("development_project", false):
+		label(panel, "发展项目 · " + str(order["project"]), 14, ACCENT)
+		label(panel, "%s ×%d · 建设缺口" % [Data.item_name(order["item"]), order["qty"]], 17, GOLD)
+		label(panel, "无交付期限；资源投入基础设施，无贸易收入。", 13, MUTED)
+		var development_row = hbox(panel, 4)
+		button(development_row, "发展路线", "open_development", [city["id"]])
+		if city["id"] == game.station["id"]:
+			button(development_row, "投入全部缺口", "fulfill", [order["id"]], game.can_fulfill(order["id"]), true)
+		return
 	var state = "已接单" if order["state"] == "accepted" else "待接单"
 	label(panel, "%s · %s · %s" % [CityEconomy.KINDS[order["kind"]], state, "分批 ×%d" % order["remaining"] if order["kind"] == "supply" else "单次交付"], 13, ACCENT)
 	label(panel, "%s ×%d · %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 17, GOLD)
@@ -1045,8 +1083,11 @@ func render_orders():
 				label(history, "%s · %s ×%d · %s" % [city["name"], Data.item_name(order["item"]), order["qty"], "已完成" if order["state"] == "completed" else "已逾期"], 13, MUTED)
 
 func render_plan():
-	button(center_content, "返回合同终端", "center_mode", ["orders"])
 	var order = game.contract(plan_city, plan_id)
+	if plan_id <= -100:
+		button(center_content, "返回城邦发展", "open_development", [plan_city])
+	else:
+		button(center_content, "返回合同终端", "center_mode", ["orders"])
 	if order.is_empty():
 		label(center_content, "该合同已完成或过期。", 16, GOLD)
 		return
@@ -1094,13 +1135,19 @@ func render_plan():
 	label(panel, "地点储电 %d · 工业总耗电 %d（不含牵引及供暖）" % [game.stock("power") if plan_location == "train" else game.outposts[plan_location].stock("power"), plan["energy"]], 13, MUTED)
 	var owner = game if plan_location == "train" else game.outposts[plan_location]
 	label(panel, "可用货舱 %d / %d · 满仓时净增物资工序停机" % [owner.cargo_free(), owner.cargo_capacity()], 13, BAD if owner.cargo_free() == 0 else MUTED)
-	label(panel, "运输：最短铁路 %d 回合 · 预计交付 %d 回合 · 截止余量 %d" % [plan["travel"], plan["eta"], plan["slack"]], 14, BAD if plan["slack"] < 0 else ACCENT)
+	if order.get("development_project", false):
+		label(panel, "最短运输 %d 回合 · 预计交付 %d 回合（无期限）" % [plan["travel"], plan["eta"]], 14, ACCENT)
+	else:
+		label(panel, "运输：最短铁路 %d 回合 · 预计交付 %d 回合 · 截止余量 %d" % [plan["travel"], plan["eta"], plan["slack"]], 14, BAD if plan["slack"] < 0 else ACCENT)
 	if game.phase == "station" and plan_location == "train":
 		for i in range(game.routes.size()):
 			if game.routes[i]["station"]["id"] == plan_city:
 				var safe = game.forecast_route(i)["safe"]
 				label(panel, "直达路线预报：%s" % ("安全" if safe else "冰雨风险，需绕行或等待"), 13, ACCENT if safe else BAD)
-	label(panel, "奖励 %dC − 材料/电力估值 %dC − 运输估值 %dC = 预计利润 %dC" % [order["pay"], plan["cost"], plan["transport"], plan["profit"]], 15, GOLD)
+	if order.get("development_project", false):
+		label(panel, "建设材料/电力估值 %dC + 运输估值 %dC；无现金收入。" % [plan["cost"], plan["transport"]], 15, GOLD)
+	else:
+		label(panel, "奖励 %dC − 材料/电力估值 %dC − 运输估值 %dC = 预计利润 %dC" % [order["pay"], plan["cost"], plan["transport"], plan["profit"]], 15, GOLD)
 	label(panel, "估算按基础价格、正常工速和最短铁路，不计冰雨绕行、供暖、缺料停机。既有任务的原料需求会从估算扣除，但不锁死库存；地下产品须现场装车。", 13, MUTED)
 	var editable = plan_location == "train" or game.can_edit_outpost(plan_location)
 	if plan["queued"]:
@@ -1190,9 +1237,91 @@ func render_logistics():
 	if game.shipments.is_empty():
 		label(center_content, "暂无运输计划。", 14, MUTED)
 
+func render_development():
+	section(center_content, "区域发展 · 独立城邦")
+	label(center_content, "各城邦自主经营；玩家在实际停靠时投入建设物资，逐级解锁产业和提高产能。建设物资无贸易收入，完成里程碑获得2声望。", 13, MUTED)
+	if not game.world_stations.has(development_city):
+		development_city = game.station["id"]
+	var ids = game.world_stations.keys()
+	var picker = OptionButton.new()
+	picker.fit_to_longest_item = false
+	picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for id in ids:
+		var city = game.world_stations[id]
+		picker.add_item("%s · 等级%d/4" % [city["name"], city["development"]])
+	picker.select(ids.find(development_city))
+	picker.item_selected.connect(func(i): action("open_development", [ids[i]]), CONNECT_DEFERRED)
+	center_content.add_child(picker)
+	var city = game.world_stations[development_city]
+	var top = card(center_content, GOLD)
+	label(top, city["name"], 22, GOLD)
+	label(top, "%s · 发展等级 %d/4 · 人口 %d" % [city["city_type"], city["development"], city["population"]], 15, ACCENT)
+	var products = []
+	for item in city["products"]:
+		products.append(Data.item_name(item))
+	label(top, "当前产业：" + " / ".join(products), 13, MUTED)
+	var links = hbox(top)
+	button(links, "铁路地图", "focus_city", [development_city])
+	if development_city == Development.CAPITAL:
+		button(links, "科研中心", "center_mode", ["research"])
+	var stages = Development.route(city)
+	for index in range(stages.size()):
+		var stage = stages[index]
+		var completed = int(city["development"]) > index + 1
+		var current = int(city["development"]) == index + 1
+		var panel = card(center_content, ACCENT if current else STROKE)
+		label(panel, "等级 %d · %s · %s" % [index + 2, stage["name"], "已完成" if completed else ("建设中" if current else "待解锁")], 17, GOLD if current else MUTED)
+		label(panel, stage["desc"], 13)
+		var unlock = []
+		for item in stage["unlock"]:
+			unlock.append(Data.item_name(item))
+		label(panel, "收益：人口增长、采掘/电力/市场吞吐提升" + (" · 新产业：" + " / ".join(unlock) if not unlock.is_empty() else ""), 13, ACCENT)
+		if current:
+			for item in stage["needs"]:
+				var qty = int(stage["needs"][item])
+				var need = game.development_remaining(development_city, item)
+				var row = hbox(panel)
+				label(row, "%s %d/%d · 车载 %d" % [Data.item_name(item), qty - need, qty, game.stock(item)], 14)
+				spacer(row)
+				if need > 0:
+					var partial = mini(need, game.stock(item))
+					button(row, "投入1", "contribute_development", [development_city, item, 1], game.can_contribute_development(development_city, item, 1))
+					if partial > 1:
+						button(row, "投入%d" % partial, "contribute_development", [development_city, item, partial], game.can_contribute_development(development_city, item, partial))
+					button(panel, "规划生产：" + Data.item_name(item), "open_plan", [development_city, game.development_request_id(development_city, item)])
+			if development_city != game.station["id"] or game.phase != "station":
+				label(panel, "远程可制定生产计划，建设货物必须由列车实际运抵。", 13, MUTED)
+		elif not completed:
+			label(panel, "建设需求：" + Data.amount_text(stage["needs"]), 13, MUTED)
+	section(center_content, "区域进度")
+	for id in ids:
+		var other = game.world_stations[id]
+		var row = hbox(center_content)
+		label(row, "%s · Lv.%d · %s" % [other["name"], other["development"], game.city_development(id).get("name", "发展完成")], 13)
+		spacer(row)
+		button(row, "查看", "open_development", [id])
+
+func research_requirements(panel: Node, id: String):
+	label(panel, "首府 Lv.%d · %dC · %d回合" % [game.research_required_level(id), game.research_price(id), game.research_duration(id)], 13, MUTED)
+	label(panel, "投入：" + Data.amount_text(game.research_materials(id)), 13, MUTED)
+
 func render_research():
-	section(center_content, "工业技术 · 确定性解锁")
-	label(center_content, "停靠时购买制造许可。节能工艺至少需要2点城邦声望；不再随机抽取蓝图。", 13, MUTED)
+	section(center_content, "曙光联邦首府 · 科研中心")
+	var capital = game.world_stations[Development.CAPITAL]
+	label(center_content, "首府等级 %d/4 · 科研由首府自主完成；须实际到站提交物资与资金，项目随后随世界时间推进。提升首府可开放节能工艺并缩短研发。", 14, MUTED)
+	button(center_content, "首府发展路线", "open_development", [Development.CAPITAL], true, true)
+	if not game.research_project.is_empty():
+		var panel = card(center_content, ACCENT)
+		var id = game.research_project["id"]
+		var name = Data.TECHS[id]["name"] if Data.TECHS.has(id) else Data.MODULES[id]["name"] + " 制造许可"
+		label(panel, "正在研发：" + name, 17, GOLD)
+		var bar = ProgressBar.new()
+		bar.max_value = game.research_project["total"]
+		bar.value = int(game.research_project["total"]) - int(game.research_project["remaining"])
+		panel.add_child(bar)
+		label(panel, "剩余 %d 回合 · 完成后全局解锁" % game.research_project["remaining"], 14, ACCENT)
+	elif game.phase != "station" or game.station["id"] != Development.CAPITAL:
+		label(center_content, "当前不在首府，科研可继续计时；新项目需抵达首府才可启动。", 13, GOLD)
 	for id in Data.MODULES:
 		var spec = Data.MODULES[id]
 		var panel = card(center_content, spec["color"])
@@ -1201,13 +1330,16 @@ func render_research():
 		if game.unlocked_blueprints.has(id):
 			label(panel, "制造许可已获得", 13, ACCENT)
 		else:
-			button(panel, "研究许可 · %dC" % game.research_price(id), "research_blueprint", [id], game.can_research(id))
+			research_requirements(panel, id)
+			button(panel, "启动制造许可科研", "research_blueprint", [id], game.can_research(id))
 	for id in Data.TECHS:
 		var spec = Data.TECHS[id]
 		var panel = card(center_content, GOLD)
 		label(panel, spec["name"], 16, GOLD)
 		label(panel, spec["desc"], 13, MUTED)
-		button(panel, "已研究" if game.unlocked_techs.has(id) else "研究工艺 · %dC" % game.research_price(id), "research_blueprint", [id], game.can_research(id))
+		research_requirements(panel, id)
+		label(panel, "需对应制造许可及2点声望", 12, MUTED)
+		button(panel, "已研究" if game.unlocked_techs.has(id) else "启动节能工艺科研", "research_blueprint", [id], game.can_research(id))
 
 func base_city_changed(index: int, ids: Array):
 	selected_base_city = str(ids[index])
