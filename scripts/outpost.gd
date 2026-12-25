@@ -1,5 +1,6 @@
 extends RefCounted
 ## Independent 8×4 underground room; implements the shared grid's layout interface.
+const Queue = preload("res://scripts/production_queue.gd")
 const Data = preload("res://scripts/game_data.gd")
 const SIZE = Vector2i(8, 4)
 const BASE_POWER = 40
@@ -130,7 +131,7 @@ func tick(techs: Array):
 					energy = maxi(1, energy - 1) if energy > 0 else 0
 					break
 			var made = 0
-			for _worker in range(int(module["workers"])):
+			for _worker in range(Queue.limit(module, int(module["workers"]))):
 				var chosen = -1
 				for i in range(plans.size()):
 					if module["material_mode"] >= 0 and i != module["material_mode"]:
@@ -160,6 +161,10 @@ func tick(techs: Array):
 					last_jobs += 1
 			if made > 0:
 				module["last"] = "本回合执行 %d 次" % made
+			if role == "production":
+				Queue.consume(module, made)
+				if module.get("queue_mode", false) and module.get("queue", []).is_empty():
+					module["last"] = "计划完成 · 待机"
 
 func snapshot() -> Dictionary:
 	return {"city_id": city_id, "inventory": inventory.duplicate(true), "modules": modules.duplicate(true),

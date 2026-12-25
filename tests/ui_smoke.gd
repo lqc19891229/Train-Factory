@@ -14,6 +14,16 @@ func run():
 		scene.action("center_mode", [mode])
 		await process_frame
 		assert(scene.center_mode == mode)
+	var contract_id = scene.game.station["order"]["id"]
+	scene.action("open_plan", ["start", contract_id])
+	await process_frame
+	assert(scene.center_mode == "plan")
+	scene.action("accept_contract", ["start", contract_id])
+	await process_frame
+	assert(scene.game.contract("start", contract_id)["state"] == "accepted")
+	scene.action("queue_contract", ["start", contract_id, "train"])
+	await process_frame
+	assert(scene.game.plan_contract("start", contract_id)["queued"])
 	scene.action("open_base", ["start"])
 	await process_frame
 	assert(scene.center_mode == "base")
@@ -50,7 +60,7 @@ func run():
 	scene.action("open_base", ["start"])
 	await process_frame
 	assert(not scene.game.can_edit_outpost("start") and scene.game.get_outpost("start").stock("steel") == 4)
-	var path = "user://tf09_ui_%d.save" % Time.get_ticks_usec()
+	var path = "user://tf10_ui_%d.save" % Time.get_ticks_usec()
 	scene.action("save_campaign", [path])
 	await process_frame
 	assert(FileAccess.file_exists(path))
@@ -61,5 +71,5 @@ func run():
 	await process_frame
 	assert(scene.game.outposts.has("start") and scene.selected_station_id == scene.game.station["id"])
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.9 UI SMOKE PASS")
+	print("V0.10 UI SMOKE PASS")
 	quit()

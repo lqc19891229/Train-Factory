@@ -5,6 +5,10 @@ const TrainView = preload("res://scripts/train_view.gd")
 const WorldMapView = preload("res://scripts/world_map_view.gd")
 const Weather = preload("res://scripts/weather.gd")
 const CarriageGrid = preload("res://scripts/carriage_grid.gd")
+const CityEconomy = preload("res://scripts/city_economy.gd")
+var plan_city = ""
+var plan_id = -1
+var plan_location = "train"
 const BG = Color("#101920")
 const PANEL = Color("#1a252e")
 const CARD = Color("#222f38")
@@ -185,7 +189,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.9  /  地下城邦", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.10  /  工业合同", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -217,6 +221,17 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
+	if method == "open_plan":
+		plan_city = str(args[0])
+		plan_id = int(args[1])
+		plan_location = "train"
+		center_mode = "plan"
+		refresh(true)
+		return
+	if method == "plan_location":
+		plan_location = str(args[0])
+		refresh()
+		return
 	if method == "select_car":
 		select_car(int(args[0]))
 		return
@@ -386,7 +401,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.9  ·  地下城邦 / %s" % phase_text
+	header_sub.text = "V0.10  ·  工业合同 / %s" % phase_text
 	header_stats.text = "%dC · 电力%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -651,9 +666,12 @@ func render_center():
 	var navigation = hbox(center_content)
 	button(navigation, "铁路地图", "center_mode", ["map"], true, center_mode == "map")
 	button(navigation, "车厢管理", "center_mode", ["module"], true, center_mode in ["module", "car", "build"])
-	button(navigation, "城邦订单", "center_mode", ["orders"], true, center_mode == "orders")
+	button(navigation, "工业合同", "center_mode", ["orders"], true, center_mode in ["orders", "plan"])
 	button(navigation, "地下据点", "open_base", [game.station["id"]], true, center_mode == "base")
 	button(navigation, "研究", "center_mode", ["research"], true, center_mode == "research")
+	if center_mode == "plan":
+		render_plan()
+		return
 	if center_mode == "orders":
 		render_orders()
 		return
@@ -791,6 +809,8 @@ func render_module_details():
 	options.item_selected.connect(Callable(self, "recipe_changed").bind(uid))
 	box.add_child(options)
 	render_material_plans(box, uid)
+	if role == "production":
+		render_queue(box, module, "train", game.phase != "ended")
 	label(box, module["last"], 14, ACCENT if str(module["last"]).begins_with("执行") else MUTED)
 
 func render_storage():
@@ -903,16 +923,12 @@ func render_right():
 	if game.phase == "travel":
 		var flight = card(right_content)
 		label(flight, "无线电交易预报", 20, ACCENT)
-		var order = game.destination["order"]
-		label(flight, "%s 的订单" % game.destination["name"], 17)
-		if not game.active_order(game.destination):
-			label(flight, "无待交付订单，可补给与交易。", 15, MUTED)
-			return
-		label(flight, "%s ×%d" % [Data.item_name(order["item"]), order["qty"]], 21, GOLD)
-		label(flight, "交付奖励 %dC · 剩余 %d 回合" % [order["pay"], order["deadline"] - game.clock], 15)
-		var held = game.stock(order["item"])
-		label(flight, "已有 %d 件，%s" % [held, "可以交付" if held >= int(order["qty"]) else "尚缺 %d 件" % (int(order["qty"]) - held)], 15, ACCENT if held >= int(order["qty"]) else BAD)
-		label(flight, "抵达站点后可完成交货、补给燃料和电力与建设据点。", 14, MUTED)
+		label(flight, "%s 的合同" % game.destination["name"], 17)
+		for order in game.destination["contracts"]:
+			render_contract_card(flight, game.destination, order, false)
+		if game.destination["contracts"].is_empty():
+			label(flight, "无待交付合同，可补给与交易。", 15, MUTED)
+		label(flight, "可以途中接单与制定生产计划，须实际到站才能交货。", 14, MUTED)
 		return
 	if game.phase == "ended":
 		var result = card(right_content, GOLD)
@@ -923,17 +939,12 @@ func render_right():
 		button(result, "读取经营存档", "load_campaign", [], FileAccess.file_exists(RunState.SAVE_PATH), true)
 		button(result, "开始新经营", "start", [])
 		return
-	var order = game.station["order"]
 	section(right_content, "城邦采购合同")
-	var order_card = card(right_content, GOLD)
-	if not game.active_order(game.station):
-		label(order_card, "暂无采购合同。地下城邦会随库存变化重新发布订单。", 15, MUTED)
-	else:
-		var count = game.stock(order["item"])
-		label(order_card, "%s ×%d" % [Data.item_name(order["item"]), order["qty"]], 20, GOLD)
-		label(order_card, "现有 %d / %d · 奖励 %dC · 剩余 %d 回合" % [count, order["qty"], order["pay"], order["deadline"] - game.clock], 14)
-		button(order_card, "交付订单", "fulfill", [], game.can_fulfill(), true)
-	button(right_content, "全城邦订单终端", "center_mode", ["orders"])
+	for order in game.station["contracts"]:
+		render_contract_card(right_content, game.station, order, false)
+	if game.station["contracts"].is_empty():
+		label(right_content, "暂无采购合同。", 15, MUTED)
+	button(right_content, "全城邦合同终端", "center_mode", ["orders"])
 	section(right_content, "货物交易")
 	var fuel_card = card(right_content, ACCENT)
 	var fuel_row = hbox(fuel_card)
@@ -959,28 +970,114 @@ func render_right():
 		button(row, "售%d" % sale, "sell", [id, 1], game.can_sell(id, 1))
 		button(row, "×3", "sell", [id, 3], game.can_sell(id, 3))
 
-func render_orders():
-	section(center_content, "地下城邦 · 采购终端")
-	label(center_content, "当前时钟 %d · 按截止时间排序。订单随各城邦库存更新，交货须实际到站。" % game.clock, 13, MUTED)
-	var active = []
-	for id in game.world_stations:
-		var city = game.world_stations[id]
-		if game.active_order(city):
-			active.append(city)
-	active.sort_custom(func(a,b): return int(a["order"]["deadline"]) < int(b["order"]["deadline"]))
-	for city in active:
-		var panel = card(center_content, ACCENT)
-		var order = city["order"]
-		var row = hbox(panel)
-		label(row, city["name"] + " · " + city["city_type"], 16, TEXT)
-		spacer(row)
+func render_contract_card(parent: Node, city: Dictionary, order: Dictionary, show_city: bool):
+	var panel = card(parent, ACCENT if order["state"] == "accepted" else STROKE)
+	if show_city:
+		label(panel, city["name"] + " · " + city["city_type"], 15)
+	var state = "已接单" if order["state"] == "accepted" else "待接单"
+	label(panel, "%s · %s · %s" % [CityEconomy.KINDS[order["kind"]], state, "分批 ×%d" % order["remaining"] if order["kind"] == "supply" else "单次交付"], 13, ACCENT)
+	label(panel, "%s ×%d · %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 17, GOLD)
+	label(panel, "库存 %d/%d · 剩 %d 回合 · 声望 +%d" % [game.stock(order["item"]), order["qty"], order["deadline"] - game.clock, order["rep"]], 13, MUTED)
+	var row = hbox(panel, 4)
+	if order["state"] == "open":
+		button(row, "接单", "accept_contract", [city["id"], order["id"]], game.phase != "ended")
+	button(row, "生产计划", "open_plan", [city["id"], order["id"]])
+	if show_city:
 		button(row, "地图", "focus_city", [city["id"]])
-		label(panel, "%s ×%d · %dC · 剩余 %d 回合" % [Data.item_name(order["item"]), order["qty"], order["pay"], order["deadline"] - game.clock], 15, GOLD)
-		label(panel, "列车库存 %d · 城邦人口%d · 发展等级%d" % [game.stock(order["item"]), city["population"], city["development"]], 12, MUTED)
-		if game.phase == "station" and city["id"] == game.station["id"]:
-			button(panel, "交付本地订单", "fulfill", [], game.can_fulfill(), true)
+	if city["id"] == game.station["id"] and order["state"] == "accepted":
+		button(panel, "交付合同", "fulfill", [order["id"]], game.can_fulfill(order["id"]), true)
+
+func render_orders():
+	section(center_content, "地下城邦 · 工业合同终端")
+	label(center_content, "当前时钟 %d · 已接合同优先。无线电可远程接单，货物必须由列车实际到站交付。" % game.clock, 13, MUTED)
+	var active = []
+	for city in game.world_stations.values():
+		for order in city["contracts"]:
+			active.append({"city": city, "order": order})
+	active.sort_custom(func(a,b):
+		if a["order"]["state"] != b["order"]["state"]:
+			return a["order"]["state"] == "accepted"
+		return int(a["order"]["deadline"]) < int(b["order"]["deadline"]))
+	for entry in active:
+		render_contract_card(center_content, entry["city"], entry["order"], true)
 	if active.is_empty():
-		label(center_content, "暂时没有活跃合同，推进世界时钟等待需求变化。", 14, MUTED)
+		label(center_content, "暂无合同。", 14, MUTED)
+	var history = card(center_content)
+	label(history, "近期合同记录", 16)
+	for city in game.world_stations.values():
+		for order in city["contract_history"]:
+			if order["state"] == "completed" or order.get("was_accepted", false):
+				label(history, "%s · %s ×%d · %s" % [city["name"], Data.item_name(order["item"]), order["qty"], "已完成" if order["state"] == "completed" else "已逾期"], 13, MUTED)
+
+func render_plan():
+	button(center_content, "返回合同终端", "center_mode", ["orders"])
+	var order = game.contract(plan_city, plan_id)
+	if order.is_empty():
+		label(center_content, "该合同已完成或过期。", 16, GOLD)
+		return
+	var city = game.world_stations[plan_city]
+	render_contract_card(center_content, city, order, true)
+	var panel = card(center_content, GOLD)
+	label(panel, "指定生产地点", 18, GOLD)
+	var picker = OptionButton.new()
+	var ids = ["train"]
+	picker.add_item("列车工厂")
+	for id in game.outposts:
+		ids.append(id)
+		picker.add_item(game.world_stations[id]["name"] + " · 地下工厂")
+	if not ids.has(plan_location):
+		plan_location = "train"
+	picker.select(ids.find(plan_location))
+	picker.item_selected.connect(func(i): action("plan_location", [ids[i]]), CONNECT_DEFERRED)
+	panel.add_child(picker)
+	var plan = game.plan_contract(plan_city, plan_id, plan_location)
+	label(panel, "目标 %d · 地点库存 %d · 需补足 %d" % [order["qty"], plan["held"], plan["needed"]], 16)
+	label(panel, "方案：%s" % plan["source"], 16, ACCENT)
+	if plan.has("uid"):
+		label(panel, "%s / %s · %d 批" % [plan["recipe_name"], plan["material_name"], plan["jobs"]], 15)
+		label(panel, "直接原料：%s · 电力 %d" % [Data.amount_text(plan["inputs"]), plan["energy"]], 14)
+		label(panel, "地点储电 %d · 工业耗电需求 %d（不含牵引及供暖）" % [game.stock("power") if plan_location == "train" else game.outposts[plan_location].stock("power"), plan["energy"]], 13, MUTED)
+		label(panel, "缺口：%s" % ("无" if plan["missing"].is_empty() else Data.amount_text(plan["missing"])), 14, ACCENT if plan["missing"].is_empty() else BAD)
+		for item in plan["missing"]:
+			var products = []
+			for module_id in Data.MODULES:
+				if Data.MODULES[module_id]["role"] != "production":
+					continue
+				for recipe in Data.MODULES[module_id]["recipes"]:
+					if recipe["output"].has(item):
+						products.append(Data.MODULES[module_id]["name"] + " · " + recipe["name"])
+			if not products.is_empty():
+				label(panel, "%s 上游：%s" % [Data.item_name(item), " / ".join(products)], 13, MUTED)
+		label(panel, "工人 %d · 前序 %d 批 · 理论生产 %d 回合" % [plan["workers"], plan["waiting"], plan["ticks"]], 13)
+	else:
+		label(panel, "未匹配已安装的生产设备或库存已足。可采购/调拨；缺少设备时需先制造并安装。", 13, MUTED)
+	label(panel, "运输：最短铁路 %d 回合 · 预计交付 %d 回合 · 截止余量 %d" % [plan["travel"], plan["eta"], plan["slack"]], 14, BAD if plan["slack"] < 0 else ACCENT)
+	if game.phase == "station" and plan_location == "train":
+		for i in range(game.routes.size()):
+			if game.routes[i]["station"]["id"] == plan_city:
+				var safe = game.forecast_route(i)["safe"]
+				label(panel, "直达路线预报：%s" % ("安全" if safe else "冰雨风险，需绕行或等待"), 13, ACCENT if safe else BAD)
+	label(panel, "奖励 %dC − 材料/电力估值 %dC − 运输估值 %dC = 预计利润 %dC" % [order["pay"], plan["cost"], plan["transport"], plan["profit"]], 15, GOLD)
+	label(panel, "估算按基础价格、正常工速和最短铁路，不计冰雨绕行、供暖、缺料停机。库存未锁定；地下产品须现场装车。", 13, MUTED)
+	var editable = plan_location == "train" or game.can_edit_outpost(plan_location)
+	if plan["queued"]:
+		label(panel, "该期合同已有队列任务，可在设备详情查看或取消。", 14, ACCENT)
+	else:
+		button(panel, "加入生产队列", "queue_contract", [plan_city, plan_id, plan_location], editable and order["state"] == "accepted" and plan["can_queue"], true)
+	if not editable:
+		label(panel, "远程据点仅可查看；需到站才能安排生产。", 13, GOLD)
+
+func render_queue(parent: Node, module: Dictionary, location: String, editable: bool):
+	if not module.get("queue_mode", false):
+		return
+	label(parent, "限量生产队列", 16, GOLD)
+	for task in module.get("queue", []):
+		var recipe = Data.MODULES[module["id"]]["recipes"][task["recipe"]]
+		label(parent, "%s · 剩 %d 批 · %s" % [recipe["name"], task["remaining"], task["key"]], 13, ACCENT)
+	if module.get("queue", []).is_empty():
+		label(parent, "计划完成，设备待机。", 13, MUTED)
+	button(parent, "清空队列 / 恢复连续生产", "clear_production_queue", [location, module["uid"]], editable)
+	label(parent, "手动更改配方或用料会清空队列。合同到期不会自动取消已安排生产。", 12, MUTED)
 
 func render_research():
 	section(center_content, "工业技术 · 确定性解锁")
@@ -1098,6 +1195,8 @@ func render_outpost():
 			plans.disabled = not local
 			plans.item_selected.connect(Callable(self, "base_material_changed").bind(selected_base_uid))
 			details.add_child(plans)
+			if spec["role"] == "production":
+				render_queue(details, module, selected_base_city, local)
 	var workshop = card(center_content)
 	label(workshop, "制造地下设备 · 使用据点库存", 16, GOLD)
 	var build_ids = []

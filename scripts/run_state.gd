@@ -4,11 +4,13 @@ const Weather = preload("res://scripts/weather.gd")
 const BASE_POWER_CAPACITY = 80
 const WorldMap = preload("res://scripts/world_map.gd")
 const CityEconomy = preload("res://scripts/city_economy.gd")
+const Planner = preload("res://scripts/production_planner.gd")
+const Queue = preload("res://scripts/production_queue.gd")
 const Outpost = preload("res://scripts/outpost.gd")
-const SAVE_PATH = "user://train_factory_v09_campaign.save"
+const SAVE_PATH = "user://train_factory_v10_campaign.save"
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v09.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v10.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -425,6 +427,7 @@ func set_recipe(uid: int, recipe_index: int):
 		return
 	var list = Data.MODULES[modules[uid]["id"]]["recipes"]
 	if recipe_index >= 0 and recipe_index < list.size():
+		Queue.clear(modules[uid])
 		modules[uid]["recipe"] = recipe_index
 		modules[uid]["material_mode"] = -1
 		modules[uid]["last"] = "配方已设置 · 自动替代"
@@ -438,6 +441,7 @@ func set_material_mode(uid: int, mode: int):
 	var plans = Data.material_plans(recipe)
 	if mode < -1 or mode >= plans.size():
 		return
+	Queue.clear(modules[uid])
 	modules[uid]["material_mode"] = mode
 	modules[uid]["last"] = "用料已设置：自动替代" if mode == -1 else "用料已设置：" + str(plans[mode]["name"])
 
@@ -606,6 +610,9 @@ func _execute_recipe_once(recipe: Dictionary, plans: Array, mode: int, available
 func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> Dictionary:
 	var module = modules[uid]
 	var recipe = recipe_for(uid)
+	max_jobs = Queue.limit(module, max_jobs)
+	if module.get("queue_mode", false) and max_jobs == 0 and module.get("queue", []).is_empty():
+		return {"count": 0, "uses": {}, "status": "计划完成 · 待机"}
 	var plans = Data.material_plans(recipe)
 	var uses = {}
 	var completed = 0
@@ -740,6 +747,8 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 		car["temp"] = outcome["temps"][car["uid"]]
 	for uid in outcome["results"]:
 		modules[uid]["last"] = outcome["results"][uid]["status"]
+		if role(uid) == "production":
+			Queue.consume(modules[uid], int(outcome["results"][uid]["count"]))
 	clock += 1
 	advance_economy()
 	wetness = outcome["wet"]
@@ -839,7 +848,10 @@ func generate_world():
 
 func advance_economy():
 	for city in world_stations.values():
-		CityEconomy.tick_city(city, clock)
+		var missed = CityEconomy.tick_city(city, clock)
+		if missed > 0:
+			rep = maxi(0, rep - missed)
+			record("%s：%d 份已接受合同逾期，声望 -%d" % [city["name"], missed, missed])
 	for base in outposts.values():
 		base.tick(unlocked_techs)
 
@@ -913,6 +925,7 @@ func outpost_recipe(city_id: String, uid: int, index: int):
 		return
 	var module = base.modules[uid]
 	if index >= 0 and index < Data.MODULES[module["id"]]["recipes"].size():
+		Queue.clear(module)
 		module["recipe"] = index
 		module["material_mode"] = -1
 
@@ -925,6 +938,7 @@ func outpost_material(city_id: String, uid: int, index: int):
 	var module = base.modules[uid]
 	var recipes = Data.MODULES[module["id"]]["recipes"]
 	if not recipes.is_empty() and index >= -1 and index < Data.material_plans(recipes[module["recipe"]]).size():
+		Queue.clear(module)
 		module["material_mode"] = index
 
 func outpost_workers(city_id: String, uid: int, delta: int):
@@ -1024,23 +1038,62 @@ func sell(id: String, qty: int):
 	station["market"][id] += qty
 	record("出售 %s ×%d，获得 %dC。" % [Data.item_name(id), qty, pay])
 
-func can_fulfill() -> bool:
-	if phase != "station" or not active_order(station):
+func contract(city_id: String, id: int) -> Dictionary:
+	return CityEconomy.find(world_stations.get(city_id, {}), id)
+
+func accept_contract(city_id: String, id: int) -> bool:
+	var order = contract(city_id, id)
+	if phase == "ended" or order.is_empty() or order["state"] != "open" or clock > int(order["deadline"]):
 		return false
-	var order = station["order"]
+	order["state"] = "accepted"
+	CityEconomy.sync_summary(world_stations[city_id])
+	record("接受 %s · %s ×%d" % [world_stations[city_id]["name"], Data.item_name(order["item"]), order["qty"]])
+	return true
+
+func can_fulfill(id: int = -1) -> bool:
+	if phase != "station":
+		return false
+	var order = station["order"] if id == -1 else contract(station["id"], id)
+	if order.is_empty() or order["state"] != "accepted" or clock > int(order["deadline"]):
+		return false
 	return stock(order["item"]) >= int(order["qty"]) and int(station["treasury"]) >= int(order["pay"]) and int(station["market"][order["item"]]) + int(order["qty"]) <= CityEconomy.MARKET_LIMIT
 
-func fulfill():
-	if not can_fulfill():
+func fulfill(id: int = -1):
+	if not can_fulfill(id):
 		return
-	var order = station["order"]
+	var order = station["order"] if id == -1 else contract(station["id"], id)
 	change_stock(order["item"], -int(order["qty"]))
 	credits += int(order["pay"])
 	rep += int(order["rep"])
 	trade_delivered += 1
-	CityEconomy.fulfill(station, clock)
+	CityEconomy.fulfill(station, clock, order)
 	last_order = Data.item_name(order["item"])
-	record("城邦订单 #%d：%s ×%d。获得 %dC 与 %d 声望。" % [order["id"], last_order, order["qty"], order["pay"], order["rep"]])
+	record("合同 #%d：%s ×%d。获得 %dC 与 %d 声望。" % [order["id"], last_order, order["qty"], order["pay"], order["rep"]])
+
+func plan_contract(city_id: String, id: int, location: String = "train") -> Dictionary:
+	return Planner.plan(self, city_id, id, location)
+
+func queue_contract(city_id: String, id: int, location: String = "train") -> bool:
+	var order = contract(city_id, id)
+	if phase == "ended" or order.is_empty() or order["state"] != "accepted":
+		return false
+	if location != "train" and not can_edit_outpost(location):
+		return false
+	var plan = plan_contract(city_id, id, location)
+	if not plan.get("can_queue", false):
+		return false
+	var target_modules = modules if location == "train" else outposts[location].modules
+	var module = target_modules[plan["uid"]]
+	Queue.enqueue(module, plan["recipe"], plan["mode"], plan["jobs"], city_id + ":" + str(id) + ":" + str(order["remaining"]))
+	record("已加入生产队列：%s ×%d 批" % [Data.item_name(order["item"]), plan["jobs"]])
+	return true
+
+func clear_production_queue(location: String, uid: int):
+	if phase == "ended" or (location != "train" and not can_edit_outpost(location)):
+		return
+	var target_modules = modules if location == "train" else outposts[location].modules
+	if target_modules.has(uid):
+		Queue.clear(target_modules[uid])
 
 func route_cost(index: int) -> int:
 	return int(forecast_route(index)["traction"])
@@ -1107,7 +1160,7 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 9, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 10, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1124,14 +1177,14 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 
 func load_campaign(path: String = SAVE_PATH) -> bool:
 	if not FileAccess.file_exists(path):
-		record("没有 V0.9 经营存档。")
+		record("没有 V0.10 经营存档。")
 		return false
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data = file.get_var(false)
 	file.close()
-	if not data is Dictionary or data.get("version") != 9 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
+	if not data is Dictionary or data.get("version") != 10 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
 		record("存档不兼容或已损坏。")
 		return false
 	for key in SAVE_FIELDS:
@@ -1144,6 +1197,8 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	world.edges = data["edges"]
 	world.front_offset = int(data["front_offset"])
 	world_stations = data["cities"]
+	for city in world_stations.values():
+		CityEconomy.sync_summary(city)
 	rng.state = int(data["rng_state"])
 	station = world_stations[data["station_id"]]
 	outposts.clear()
@@ -1163,7 +1218,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	draft.clear()
 	initial_draft = false
 	generate_routes()
-	record("已读取 V0.9 经营存档。")
+	record("已读取 V0.10 经营存档。")
 	return true
 
 func end(success: bool, reason: String):

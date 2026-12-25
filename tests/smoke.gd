@@ -1,4 +1,5 @@
 extends SceneTree
+const CityEconomy = preload("res://scripts/city_economy.gd")
 const Data = preload("res://scripts/game_data.gd")
 const State = preload("res://scripts/run_state.gd")
 const Weather = preload("res://scripts/weather.gd")
@@ -216,6 +217,10 @@ func economy_test():
 	check(int(game.station["market"][order["item"]]) < int(order["qty"]), "shortage order needs goods from outside market")
 	# Isolated fulfillment fixture, actual market checks and one-time payment.
 	game.inventory[order["item"]] = order["qty"]
+	check(game.station["contracts"].size() == 2, "multiple contracts per city")
+	check(not game.can_fulfill(order["id"]), "open contract cannot deliver")
+	check(game.accept_contract(game.station["id"], order["id"]), "explicit contract acceptance")
+	check(not game.accept_contract(game.station["id"], order["id"]), "cannot accept twice")
 	var cash = game.credits
 	var treasury = game.station["treasury"]
 	var market = game.station["market"][order["item"]]
@@ -283,6 +288,16 @@ func industrial_campaign(seed_value: int):
 	select_output(game, "assembly", product)
 	if product == "repair" and game.stock("conductor") < 3:
 		game.buy("conductor", 3 - game.stock("conductor"))
+	var contract_id = target["order"]["id"]
+	check(game.accept_contract(target["id"], contract_id), "remote acceptance")
+	var plan = game.plan_contract(target["id"], contract_id)
+	check(plan["jobs"] > 0 and plan["can_queue"] and plan["profit"] == target["order"]["pay"] - plan["cost"] - plan["transport"], "production plan and estimated margin")
+	check(game.queue_contract(target["id"], contract_id), "queue industrial contract")
+	check(not game.queue_contract(target["id"], contract_id), "no duplicate queued installment")
+	var queued_module = game.modules[plan["uid"]]
+	var original_jobs = queued_module["queue"][0]["remaining"]
+	game.preview_production(plan["uid"])
+	check(queued_module["queue"][0]["remaining"] == original_jobs, "preview does not consume jobs")
 	game.depart(idx)
 	check(not game.can_transfer(start_id, "steel", 1, false), "no teleporting goods from remote base")
 	var other_train_steel = game.stock("steel")
@@ -291,12 +306,13 @@ func industrial_campaign(seed_value: int):
 	game.run_to_station()
 	check(game.phase == "station" and game.station["id"] != start_id and base.stock("steel") == 4 and base.stock("scrap") == 0 and base.total_jobs == 2, "remote base produces finite output while travelling")
 	# At least one live contract is available; the test prioritizes a reachable product.
-	check(game.can_fulfill(), "industrial output meets real destination order seed %d" % seed_value)
+	check(game.can_fulfill(contract_id), "industrial output meets real destination order seed %d" % seed_value)
+	check(queued_module["queue"].is_empty() and queued_module["queue_mode"], "finite queue ends in standby")
 	var before_payment = game.credits
-	var payment = game.station["order"]["pay"]
-	game.fulfill()
+	var payment = game.contract(target["id"], contract_id)["pay"]
+	game.fulfill(contract_id)
 	check(game.trade_delivered == 1 and game.credits == before_payment + payment, "production-to-order-to-profit loop")
-	var path = "user://tf09_test_%d.cfg" % Time.get_ticks_usec()
+	var path = "user://tf10_test_%d.cfg" % Time.get_ticks_usec()
 	check(game.save_campaign(path), "campaign saves")
 	var loaded = new_game(999)
 	check(loaded.load_campaign(path), "campaign loads")
@@ -390,6 +406,46 @@ func heat_and_alternatives():
 	result = game.run_jobs(gen, game.inventory, 0, 1)
 	check(result["count"] == 0 and game.stock("coal") == before_coal, "no wasted fuel when full")
 
+func contract_lifecycle_test():
+	var game = new_game(36)
+	var city = game.station
+	# Force a supply contract via the real generator (ordinal offset 2).
+	city["ordinal"] = 2
+	city["contracts"].clear()
+	city["order_serial"] = 1
+	city["treasury"] = 1000
+	CityEconomy.issue_order(city, 0)
+	var order = city["contracts"][0]
+	check(order["kind"] == "supply" and order["remaining"] == 2, "two-installment supply contract")
+	var id = order["id"]
+	game.accept_contract(city["id"], id)
+	game.inventory[order["item"]] = order["qty"] * 2
+	var treasury = city["treasury"]
+	var reserved = CityEconomy.reserved(city)
+	var payment = order["pay"]
+	game.fulfill(id)
+	check(order["remaining"] == 1 and order["state"] == "accepted" and city["treasury"] == treasury - payment, "first supply delivery keeps contract open")
+	check(CityEconomy.reserved(city) == reserved - payment, "future installment stays reserved")
+	game.fulfill(id)
+	check(game.contract(city["id"], id).is_empty() and CityEconomy.reserved(city) == reserved - payment * 2, "supply closes after two deliveries")
+	var expiring = city["contracts"][0]
+	game.accept_contract(city["id"], expiring["id"])
+	var old_rep = game.rep
+	game.clock = expiring["deadline"] + 1
+	game.advance_economy()
+	check(game.contract(city["id"], expiring["id"]).is_empty() and game.rep == old_rep - 1, "accepted expiry penalty once")
+	game.advance_economy()
+	check(game.rep == old_rep - 1, "expiry never penalizes twice")
+	var saved = new_game(36)
+	var order2 = saved.station["contracts"][0]
+	saved.accept_contract("start", order2["id"])
+	check(saved.queue_contract("start", order2["id"]), "queue before saving")
+	var path = "user://tf10_queue_%d.save" % Time.get_ticks_usec()
+	check(saved.save_campaign(path), "save pending contract and queue")
+	var restored = new_game(11)
+	check(restored.load_campaign(path) and restored.contract("start", order2["id"])["state"] == "accepted" and restored.plan_contract("start", order2["id"])["queued"], "pending queue and accepted contract persist")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
 func archive_test():
 	var path = "user://tf08_test_%d.cfg" % Time.get_ticks_usec()
 	var game = State.new(path)
@@ -410,8 +466,9 @@ func _initialize():
 	mechanics_test()
 	heat_and_alternatives()
 	economy_test()
+	contract_lifecycle_test()
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.9 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.10 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
