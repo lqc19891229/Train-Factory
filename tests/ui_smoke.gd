@@ -10,7 +10,7 @@ func run():
 	scene.action("start", [36])
 	await process_frame
 	assert(scene.game.routes.size() == 3 and scene.game.draft.is_empty())
-	for mode in ["map", "orders", "research", "module"]:
+	for mode in ["map", "orders", "research", "module", "logistics"]:
 		scene.action("center_mode", [mode])
 		await process_frame
 		assert(scene.center_mode == mode)
@@ -60,7 +60,26 @@ func run():
 	scene.action("open_base", ["start"])
 	await process_frame
 	assert(not scene.game.can_edit_outpost("start") and scene.game.get_outpost("start").stock("steel") == 4)
-	var path = "user://tf10_ui_%d.save" % Time.get_ticks_usec()
+	var here = scene.game.station["id"]
+	scene.action("open_base", [here])
+	await process_frame
+	scene.action("buy_outpost", [])
+	await process_frame
+	assert(scene.game.outposts.size() == 2)
+	scene.action("specialize_outpost", [here, "metal"])
+	await process_frame
+	assert(scene.game.outposts[here].specialization == "metal")
+	scene.action("transfer", [here, "wood", 1, true])
+	await process_frame
+	scene.action("logistics_prefill", [here, "start", "wood", 1])
+	await process_frame
+	assert(scene.center_mode == "logistics" and scene.logistics_source == here)
+	scene.action("create_shipment", [here, "start", "wood", 1])
+	await process_frame
+	scene.action("service_logistics", [])
+	await process_frame
+	assert(scene.game.shipments.size() == 1 and scene.game.shipments[0]["onboard"] == 1)
+	var path = "user://tf11_ui_%d.save" % Time.get_ticks_usec()
 	scene.action("save_campaign", [path])
 	await process_frame
 	assert(FileAccess.file_exists(path))
@@ -69,7 +88,7 @@ func run():
 	assert(scene.game.outposts.is_empty())
 	scene.action("load_campaign", [path])
 	await process_frame
-	assert(scene.game.outposts.has("start") and scene.selected_station_id == scene.game.station["id"])
+	assert(scene.game.outposts.has("start") and scene.selected_station_id == scene.game.station["id"] and scene.game.shipments[0]["onboard"] == 1)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.10 UI SMOKE PASS")
+	print("V0.11 UI SMOKE PASS")
 	quit()
