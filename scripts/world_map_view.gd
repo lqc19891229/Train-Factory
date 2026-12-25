@@ -5,12 +5,14 @@ var game
 var forecast_offset = 0
 var selected = ""
 var map_font: Font
+var planned = {}
 
 func setup(state, future: int, selected_id: String, font: Font):
 	game = state
 	forecast_offset = future
 	selected = selected_id
 	map_font = font
+	planned = game.rail_plan(selected_id) if game.phase != "ended" and game.world.nodes.has(selected_id) and selected_id != game.station["id"] else {}
 	custom_minimum_size = Vector2(0, 290)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -48,6 +50,12 @@ func _draw():
 						rail_color = Color("#eb6d78")
 					break
 		draw_line(a, b, rail_color, 2.1, true)
+	if planned.get("found", false):
+		for action in planned["actions"]:
+			if action["kind"] == "travel":
+				var a = project(game.world.nodes[action["from"]]["pos"])
+				var b = project(game.world.nodes[action["to"]]["pos"])
+				draw_line(a, b, Color("#65d3c6"), 4.0, true)
 	for id in game.world.nodes:
 		var point = project(game.world.nodes[id]["pos"])
 		var visited = game.world_stations[id]["name"] in game.visited
