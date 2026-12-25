@@ -33,7 +33,7 @@ const MATERIALS = ["steel", "conductor", "board", "refined_fuel", "polymer", "gl
 const GOODS = ["structure", "repair", "battery", "fuel_pack", "insulation", "ration", "medkit"]
 const BASIC_GOODS = ["structure", "repair", "insulation", "ration"]
 const ADVANCED_GOODS = ["battery", "fuel_pack", "medkit"]
-const STARTERS = ["material", "chemical", "assembly", "generator", "heater"]
+const STARTERS = ["material", "chemical", "assembly", "generator", "heater", "icebreaker"]
 const INDUSTRIES = {
 	"metal": ["iron_ore", "scrap", "steel", "structure", "repair"],
 	"electronics": ["ewaste", "cell", "conductor", "board", "battery"],
@@ -174,6 +174,16 @@ const MODULES = {
 		"recipes": [
 		],
 	},
+	"icebreaker": {
+		"name": "破冰采掘机",
+		"size": Vector2i(2, 2),
+		"tag": "破冰",
+		"color": Color("#67c7db"),
+		"slots": 0,
+		"role": "icebreaker",
+		"desc": "基础蓝图保证解锁。安装后可在解冻期采集被冻结的矿藏、废料等；每次耗电2，最多获得2件。不保护列车免受冰雨。",
+		"recipes": [],
+	},
 	"storage": {
 		"name": "储电架",
 		"size": Vector2i(2, 1),
@@ -197,6 +207,7 @@ const MODULE_COSTS = {
 	"generator": {"credits": 20, "materials": {"steel": 2, "conductor": 1}},
 	"heater": {"credits": 8, "materials": {"steel": 1, "conductor": 1}},
 	"insulator": {"credits": 8, "materials": {"insulation": 1}},
+	"icebreaker": {"credits": 12, "materials": {"steel": 2, "conductor": 1}},
 	"storage": {"credits": 14, "materials": {"battery": 1, "steel": 1}},
 }
 const CARRIAGES = {

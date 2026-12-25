@@ -61,29 +61,121 @@ func catalog_test():
 			check(all.has(id), "catalog partition")
 
 func weather_test():
-	var region = {"pos": Vector2(0, 1), "front_offset": 0, "bias": 0}
-	var wet = 0
-	var ice = 0
-	var phases = []
-	for t in range(0, 18):
-		var w = Weather.at(region, t)
-		phases.append(w["phase"])
-		var state = Weather.exposure(w, wet, ice)
-		wet = state["wet"]
-		ice = state["ice"]
-		if w["phase"] == 2:
-			check(wet >= 2, "rain wets carriage")
-		if w["phase"] == 3:
-			check(wet == 0 and ice >= 3, "freeze follows rain")
-		if w["phase"] in [4, 5]:
-			check(Weather.gather_yield(w) == 1 and ice >= 4, "ice tide restricts collection")
-	for expected in [1, 2, 3, 4, 5, 6, 7]:
-		check(phases.has(expected), "weather stage " + str(expected))
-		if expected > 1:
-			check(phases.find(expected) > phases.find(expected - 1), "weather stages ordered")
-	check(Weather.at(region, 17)["phase"] == 0, "region eventually clears")
-	check(Weather.at(region, 6)["rain"] and not Weather.at_position(Vector2(6, 1), 6)["rain"], "front moves across map")
+	var witnessed = false
+	for x in range(7):
+		for y in range(3):
+			var region = {"pos": Vector2(x, y), "front_offset": 0, "bias": 0}
+			var phases = []
+			var warning_ok = true
+			for t in range(Weather.CYCLE):
+				var w = Weather.at(region, t)
+				phases.append(w["phase"])
+				if w["phase"] == Weather.WARNING:
+					warning_ok = warning_ok and w["eta"] > 0 and w["eta"] <= Weather.WARNING_TICKS and Weather.at(region, t + w["eta"])["fatal"]
+				if w["fatal"]:
+					check(Weather.gather_yield(w) == 0, "lethal zone cannot be harvested")
+			check(warning_ok, "warning countdown precedes actual rain")
+			if phases.has(Weather.WARNING) and phases.has(Weather.ICE_RAIN) and phases.has(Weather.THAW):
+				witnessed = witnessed or (phases.find(Weather.WARNING) < phases.find(Weather.ICE_RAIN) and phases.find(Weather.ICE_RAIN) < phases.find(Weather.THAW))
+	check(witnessed, "calm, warning, lethal, thaw chronology")
 	check(Weather.lose_heat(18, -55, 1, 0) > Weather.lose_heat(18, -55, 0, 0), "insulation reduces heat loss")
+
+func find_region_phase(game, code: int) -> bool:
+	# Fixtures only, no teleporting in the full-run tests.
+	for id in game.world_stations:
+		for tick in range(Weather.CYCLE):
+			var w = Weather.at(game.world_stations[id], tick)
+			if w["phase"] == code:
+				game.station = game.world_stations[id]
+				game.clock = tick
+				game.generate_routes()
+				return true
+	return false
+
+func hazard_test():
+	var game = new_game(2026)
+	game.choose_blueprint(game.draft[0])
+	var route_idx = -1
+	for t in range(Weather.CYCLE):
+		game.clock = t
+		if game.current_weather()["fatal"]:
+			continue
+		for i in range(game.routes.size()):
+			if not game.forecast_route(i)["safe"]:
+				route_idx = i
+				break
+		if route_idx >= 0:
+			break
+	check(route_idx >= 0, "hazard blocks real route")
+	if route_idx >= 0:
+		check(not game.can_depart(route_idx), "forecast closes lethal track")
+		var forecast = game.forecast_route(route_idx)
+		check(forecast["first_fatal"] > 0, "forecast provides lethal tick")
+		# Independently validate travel runtime safety, even if a route schedule is injected.
+		game.travel_schedule = game.route_schedule(route_idx)
+		game.destination = game.routes[route_idx]["station"]
+		game.distance = int(game.routes[route_idx]["ticks"])
+		game.remaining = game.distance
+		game.phase = "travel"
+		game.inventory["power"] = 80
+		game.run_to_station()
+		check(game.phase == "ended" and game.crew_health == 0 and game.fatal_position != null, "lethal transit ends game immediately")
+		check(game.archive["runs"] == 1 and game.archive["wins"] == 0, "lethal transit records loss")
+	var stop = new_game(36)
+	stop.choose_blueprint(stop.draft[0])
+	var found = false
+	for id in stop.world_stations:
+		for t in range(Weather.CYCLE):
+			var region = stop.world_stations[id]
+			var now = Weather.at(region, t)
+			if now["phase"] == Weather.WARNING and Weather.at(region, t + 1)["fatal"]:
+				stop.station = region
+				stop.clock = t
+				found = true
+				break
+		if found:
+			break
+	check(found, "one-turn evacuation warning")
+	if found:
+		stop.inventory["power"] = 80
+		stop.wait_station()
+		check(stop.phase == "ended" and stop.crew_health == 0 and stop.fatal_weather["fatal"], "stay through deadline loses even with ample power")
+		stop.wait_station()
+		check(stop.archive["runs"] == 1, "no duplicate loss")
+
+func thaw_test():
+	var game = new_game(77)
+	game.choose_blueprint(game.draft[0])
+	check(find_region_phase(game, Weather.THAW), "thawable region exists")
+	var id = game.station["deposits"].keys()[0]
+	var count = game.stock(id)
+	var deposit = game.station["deposits"][id]
+	var time = game.clock
+	check(not game.can_collect(id) and game.gather_rate() == 0, "no tool means no frozen resource")
+	game.collect(id)
+	check(game.clock == time and game.stock(id) == count and game.station["deposits"][id] == deposit, "blocked action is free")
+	check(game.unlocked_blueprints.has("icebreaker"), "guaranteed tool blueprint")
+	var uid = game.build_module("icebreaker")
+	check(uid > 0, "build icebreaker normally")
+	check(not game.can_collect(id), "stored tool does not grant physical capability")
+	check(game.place_module(uid, game.cars[1]["uid"], Vector2i(0, 2)), "install tool")
+	game.set_enabled(module_uid(game, "generator"), false)
+	for worker in game.production_order():
+		if game.role(worker) == "heater":
+			game.set_enabled(worker, false)
+	game.inventory["power"] = 1
+	check(not game.can_collect(id), "insufficient energy blocks break ice")
+	game.inventory["power"] = 40
+	game.collect(id)
+	check(game.phase == "station" and game.clock == time + 1 and game.stock(id) == count + 2 and game.stock("power") == 38 and game.station["deposits"][id] == deposit - 2, "thaw harvest consumes power and finite deposit")
+	check(game.uninstall_module(uid), "uninstall tool")
+	check(not game.can_collect(id), "thaw access removed when equipment uninstalled")
+	# Once ice melts, ordinary collection works again.
+	for t in range(game.clock, game.clock + Weather.CYCLE):
+		if Weather.at(game.station, t)["phase"] == Weather.CALM:
+			game.clock = t
+			break
+	check(game.gather_rate() == 3 and game.can_collect(id), "calm returns ordinary yield")
 
 func world_test():
 	var game = new_game(36)
@@ -104,10 +196,11 @@ func world_test():
 	var fixed_edges = game.world.edges.duplicate(true)
 	var fixed_routes = game.routes.duplicate(true)
 	var forecast_before = game.forecast_route(0)
+	# Forecast may change without changing topology or inventories.
 	var changed = false
-	for _i in range(6):
-		game.wait_station()
-		changed = changed or game.forecast_route(0) != forecast_before
+	for t in range(1, Weather.CYCLE):
+		changed = changed or game.forecast_route(0, game.clock + t) != forecast_before
+	game.wait_station()
 	check(changed and game.world.edges == fixed_edges and game.routes == fixed_routes, "waiting changes weather, not network")
 	game.inventory["power"] = 80
 	var forecast = game.route_schedule(0)
@@ -125,13 +218,15 @@ func world_test():
 	game.fulfill()
 	if not game.draft.is_empty():
 		game.choose_blueprint(game.draft[0])
-	game.collect(game.station["deposits"].keys()[0])
+	if not game.next_weather()["fatal"]:
+		game.collect(game.station["deposits"].keys()[0])
 	var saved_target = game.station.duplicate(true)
 	var back_idx = -1
 	for i in range(game.routes.size()):
 		if game.routes[i]["station"]["id"] == "start":
 			back_idx = i
 	check(back_idx >= 0, "backtrack available")
+	game.clock = 0 # isolate persistence from weather in this fixture
 	game.inventory["power"] = 80
 	game.depart(back_idx)
 	game.run_to_station()
@@ -140,47 +235,11 @@ func world_test():
 	for i in range(game.routes.size()):
 		if game.routes[i]["station"]["id"] == target:
 			return_idx = i
+	game.clock = 0
 	game.inventory["power"] = 80
 	game.depart(return_idx)
 	game.run_to_station()
 	check(game.station == saved_target and game.station["order_done"], "revisit preserves fulfillment and stock")
-
-func frozen_route_test():
-	var game = new_game(2026)
-	game.choose_blueprint(game.draft[0])
-	var route_idx = -1
-	for _t in range(Weather.CYCLE):
-		for i in range(game.routes.size()):
-			if game.forecast_route(i)["frozen"] > 0:
-				route_idx = i
-				break
-		if route_idx >= 0:
-			break
-		game.clock += 1
-	check(route_idx >= 0, "ice crossing possible")
-	if route_idx < 0:
-		return
-	var forecast = game.forecast_route(route_idx)
-	check(forecast["traction"] == game.routes[route_idx]["ticks"] + forecast["frozen"], "ice doubles traction per frozen tick")
-	var saved_clock = game.clock
-	game.clock = 0
-	var base = game.sell_price("coal")
-	for t in range(Weather.CYCLE):
-		game.clock = t
-		if game.current_weather()["phase"] == 4:
-			break
-	check(game.sell_price("coal") == base + 3 and game.buy_price("coal") > game.sell_price("coal"), "weather-sensitive fuel price")
-	game.clock = saved_clock
-	game.set_enabled(module_uid(game, "generator"), false)
-	game.inventory["power"] = forecast["traction"] - 1
-	check(not game.can_depart(route_idx), "insufficient traction prevents departure")
-	game.inventory["power"] += 1
-	game.depart(route_idx)
-	while game.phase == "travel":
-		game.step()
-		if game.phase == "travel":
-			check(game.stock("power") == game.remaining_traction(), "ice traction reserve retained")
-	check(game.phase == "station" and game.stock("power") == 0, "ice crossing exact traction cost")
 
 func mechanics_test():
 	var game = new_game(36)
@@ -280,7 +339,7 @@ func prepare_stop(game):
 	buy_to(game, "wood", 3)
 	buy_to(game, "power", 40)
 	for id in game.station["deposits"]:
-		if game.gather_left <= 0 or game.phase != "station":
+		if game.gather_left <= 0 or game.phase != "station" or game.next_weather()["fatal"] or not game.has_safe_route(game.clock + 1):
 			break
 		game.collect(id)
 	for id in Data.RAW:
@@ -329,10 +388,13 @@ func run_test(seed_value: int):
 		var best_score = -999
 		for i in range(game.routes.size()):
 			var route = game.routes[i]
-			if route["station"]["pos"].x <= game.station["pos"].x:
+			if not game.forecast_route(i)["safe"]:
 				continue
 			var order_item = route["station"]["order"].get("item", "")
-			var score = -game.forecast_route(i)["frozen"] * 2 + int(route["ticks"])
+			var score = 30 * (game.world.hops_to_goal(game.station["id"]) - game.world.hops_to_goal(route["station"]["id"])) + int(route["ticks"])
+			var arrival = Weather.at(route["station"], game.clock + int(route["ticks"]))
+			if arrival["phase"] == Weather.WARNING:
+				score -= 12 - int(arrival["eta"])
 			if target != "" and order_item == target:
 				score += 8
 			elif target == "" and products.has(order_item):
@@ -340,7 +402,7 @@ func run_test(seed_value: int):
 			if score > best_score:
 				best_score = score
 				route_index = i
-		check(route_index >= 0, "forward route exists")
+		check(route_index >= 0, "safe route exists seed %d clock %d" % [seed_value, game.clock])
 		if route_index < 0:
 			break
 		if target == "":
@@ -371,7 +433,7 @@ func run_test(seed_value: int):
 	print("seed ", seed_value, " legs=", game.legs, " orders=", delivered, " health=", game.crew_health, " credits=", game.credits, " result=", game.last_order)
 
 func archive_test():
-	var path = "user://tf07_test_%d.cfg" % Time.get_ticks_usec()
+	var path = "user://tf08_test_%d.cfg" % Time.get_ticks_usec()
 	var game = State.new(path)
 	game.start(2)
 	game.end(true, "test")
@@ -385,7 +447,8 @@ func _initialize():
 	catalog_test()
 	weather_test()
 	world_test()
-	frozen_route_test()
+	hazard_test()
+	thaw_test()
 	mechanics_test()
 	heat_and_alternatives()
 	archive_test()

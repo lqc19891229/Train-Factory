@@ -181,7 +181,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.7  /  冻雨纪元", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.8  /  冰雨逃亡", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -224,6 +224,11 @@ func action(method: String, args: Array):
 		return
 	if method == "center_mode":
 		center_mode = str(args[0])
+		refresh()
+		return
+	if method == "show_icebreaker":
+		module_build_id = "icebreaker"
+		center_mode = "build"
 		refresh()
 		return
 	if method == "map_preview":
@@ -351,7 +356,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "远征结算"
-	header_sub.text = "V0.7  ·  冻雨纪元 / %s" % phase_text
+	header_sub.text = "V0.8  ·  冻雨纪元 / %s" % phase_text
 	header_stats.text = "%dC  ·  电力 %d/%d  ·  健康 %d%%  ·  %s %d/%d" % [
 		game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.stage_name(), game.legs, RunState.MAX_LEGS]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
@@ -414,16 +419,26 @@ func render_goal(parent: Node):
 func render_weather(parent: Node):
 	var weather = game.current_weather()
 	var next = game.next_weather()
-	var box = card(parent, BAD if weather["freeze"] else ACCENT)
+	var box = card(parent, BAD if weather["fatal"] else (GOLD if weather["phase"] == Weather.WARNING else ACCENT))
 	label(box, "冻雨气象 · 时钟 %d" % game.clock, 17, ACCENT)
 	label(box, "%s  %d°C  →  %s %d°C" % [weather["name"], weather["outside"], next["name"], next["outside"]], 14, GOLD)
-	label(box, "车体积水 %d/4 · 结冰 %d/6 · 乘员 %d%%" % [game.wetness, game.icing, game.crew_health], 13, MUTED)
+	label(box, "乘员 %d%% · 冰雨禁区不可穿越，供暖无法抵御冰雨" % game.crew_health, 13, MUTED)
+	if weather["phase"] == Weather.WARNING:
+		label(box, "冰雨预计 %d 回合后抵达当前位置！立即规划撤离。" % weather["eta"], 16, BAD)
+	elif weather["thaw"]:
+		label(box, "解冻中：可停靠交易，采集需安装破冰采掘机。", 14, ACCENT)
 	if not game.last_tick.is_empty():
 		label(box, "上回合：发电 +%d / 供暖 -%d / 工业 -%d" % [game.last_tick["generated"], game.last_tick["heated"], game.last_tick["industry"]], 12, MUTED)
 	if game.phase == "station":
 		var row = hbox(box, 4)
-		button(row, "等待1回合", "wait_station")
-		button(row, "除冰 · 2电力", "deice", [], game.stock("power") >= 2 and (game.wetness > 0 or game.icing > 0))
+		var next_danger = bool(next["fatal"])
+		button(row, "等待（致命）" if next_danger else "等待1回合", "wait_station")
+		if next_danger:
+			label(box, "下一回合冰雨将覆盖本站，若不撤离则远征结束！", 14, BAD)
+		elif game.has_safe_route() and not game.has_safe_route(game.clock + 1):
+			label(box, "当前仍有安全路线，但再停留一回合后将全部封死。", 14, BAD)
+		if weather["phase"] == Weather.WARNING:
+			button(box, "查看撤离线路", "left_mode", ["routes"], true, true)
 	else:
 		label(box, "剩余牵引保留 %d 电力 · 供暖优先于工业" % game.remaining_traction(), 12, GOLD)
 
@@ -444,7 +459,7 @@ func render_left():
 	elif game.phase == "travel":
 		var travel = card(left_content, ACCENT)
 		label(travel, game.destination["name"], 22)
-		label(travel, "剩余 %d / %d 回合 · 冰潮牵引加倍" % [game.remaining, game.distance], 15, GOLD)
+		label(travel, "剩余 %d / %d 回合 · 沿安全铁路行驶" % [game.remaining, game.distance], 15, GOLD)
 		var bar = ProgressBar.new()
 		bar.max_value = game.distance
 		bar.value = game.distance - game.remaining
@@ -483,8 +498,21 @@ func render_station():
 		button(st, "回收先遣", "start", [-1, "salvage"], game.origin_unlocked("salvage") and game.origin_id != "salvage")
 		if game.origin_unlocked("research"):
 			button(st, "科研先遣", "start", [-1, "research"], game.origin_id != "research")
-	label(st, "剩余采集 %d 次 · 下一作业最多 %d 件" % [game.gather_left, game.gather_rate()], 15, GOLD)
-	label(st, "采集推进天气时钟；停靠仍需发电与供暖。", 12, MUTED)
+	label(st, "剩余采集 %d 次 · 当前作业最多 %d 件" % [game.gather_left, game.gather_rate()], 15, GOLD)
+	var climate = game.current_weather()
+	var will_die = game.next_weather()["fatal"]
+	if climate["thaw"]:
+		if not game.has_icebreaker():
+			label(st, "资源冻结 · 需要建造并安装破冰采掘机（基础蓝图已解锁）。", 14, GOLD)
+			button(st, "制造破冰采掘机", "show_icebreaker")
+		elif game.stock("power") < 2:
+			label(st, "破冰需要2电力，请先补给。", 14, GOLD)
+		else:
+			label(st, "破冰采集：每次2电力，最多2件物资，推进1回合。", 13, ACCENT)
+	else:
+		label(st, "采集推进1回合；务必预留撤离窗口。", 12, MUTED)
+	if will_die:
+		label(st, "当前不可继续安全采集：下一回合冰雨将覆盖本站！", 14, BAD)
 	if not game.final_station():
 		button(st, "延长停靠 +1 次 · 6C (%d/2)" % game.extra_gather, "extend_stop", [], game.extra_gather < 2 and game.credits >= 6)
 	for id in game.station["deposits"]:
@@ -492,7 +520,7 @@ func render_station():
 		var details = vbox(row, 0)
 		details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		label(details, "%s ×%d" % [Data.item_name(id), game.station["deposits"][id]], 15)
-		button(row, "采集", "collect", [id], game.gather_left > 0 and int(game.station["deposits"][id]) > 0)
+		button(row, "致命" if will_die else ("破冰" if climate["thaw"] else "采集"), "collect", [id], game.can_collect(id) and not will_die)
 
 	button(left_content, "查看前方路线", "left_mode", ["routes"], true, true)
 
@@ -519,12 +547,12 @@ func render_routes():
 			deposits.append(Data.item_name(id))
 		label(route_card, "资源：%s\n行驶 %d 回合 · 牵引电力 %d" % ["、".join(deposits), route["ticks"], game.route_cost(i)], 13, MUTED)
 		var forecast = game.forecast_route(i)
-		label(route_card, "最低 %d°C · 降雨 %d · 冰潮 %d 回合 · 到站 %s" % [forecast["low"], forecast["rain"], forecast["frozen"], forecast["arrival"]], 13, BAD if forecast["frozen"] > 0 else ACCENT)
+		label(route_card, "安全通行 · 到站 %s · 最低 %d°C" % [forecast["arrival"], forecast["low"]] if forecast["safe"] else "封锁 · 第 %d 回合触及致命冰雨" % forecast["first_fatal"], 13, ACCENT if forecast["safe"] else BAD)
 		label(route_card, " → ".join(forecast["phases"]), 11, MUTED)
 		if int(route.get("overhead", 0)) > 0:
 			label(route_card, "长途绕行：启程额外消耗2电力，拥有更长生产窗口。", 12, GOLD)
 		var enabled = game.can_depart(i)
-		button(route_card, "驶向此站", "depart", [i], enabled, true)
+		button(route_card, "驶向此站" if forecast["safe"] else "冰雨封锁", "depart", [i], enabled, true)
 		if game.stock("power") < game.route_cost(i):
 			label(route_card, "牵引电力不足，请在右侧市场补给。", 13, BAD)
 
@@ -557,13 +585,13 @@ func render_world_map():
 	button(row, "−", "map_preview", [-1], map_preview > 0)
 	label(row, "现在" if map_preview == 0 else "+%d 回合" % map_preview, 15, GOLD)
 	button(row, "+", "map_preview", [1], map_preview < 8)
-	label(box, "冰雨自西向东移动；雨后的区域依次骤冷、冰封、解冻。预报不推进时间。", 13, MUTED)
+	label(box, "冰雨沿局部走廊移动。琥珀色预警区须撤离；红色禁区进入即失败；蓝色解冻区需破冰。", 13, MUTED)
 	var map_view = WorldMapView.new()
 	map_view.setup(game, map_preview, selected_station_id, selected_font)
 	map_view.node_selected.connect(Callable(self, "select_map_node"), CONNECT_DEFERRED)
 	box.add_child(map_view)
 	var legend = hbox(box, 8)
-	for entry in [["平静", "#253730"], ["降雨", "#326c9b"], ["骤冷", "#826139"], ["冰潮", "#48698b"], ["解冻", "#346665"]]:
+	for entry in [["平静", "#253730"], ["骤冷预警", "#a47630"], ["致命冰雨", "#a13746"], ["解冻", "#346e94"]]:
 		var key = hbox(legend, 3)
 		var swatch = ColorRect.new()
 		swatch.color = Color(entry[1])
@@ -578,6 +606,12 @@ func render_world_map():
 	for id in target["deposits"]:
 		deposits.append("%s ×%d" % [Data.item_name(id), target["deposits"][id]])
 	label(box, "剩余资源：" + "、".join(deposits), 13, MUTED)
+	if weather["fatal"]:
+		label(box, "禁区 · 冰雨或冰潮尚未解冻，无法进入！", 14, BAD)
+	elif weather["phase"] == Weather.WARNING:
+		label(box, "%d 回合后冰雨抵达此地" % weather["eta"], 14, GOLD)
+	elif weather["thaw"]:
+		label(box, "可进入 · 矿藏仍冻结，需要破冰采掘机", 14, ACCENT)
 	var order = target["order"]
 	label(box, "无待交付订单" if target["order_done"] else "订单：%s ×%d · %dC" % [Data.item_name(order["item"]), order["qty"], order["pay"]], 14, TEXT)
 	if game.phase == "station":
@@ -589,9 +623,9 @@ func render_world_map():
 				if game.routes[i]["station"]["id"] == selected_station_id:
 					direct = true
 					var forecast = game.forecast_route(i)
-					label(box, "现在出发：%d 回合 · %d 电力 · 降雨 %d · 冰潮 %d" % [game.routes[i]["ticks"], forecast["traction"], forecast["rain"], forecast["frozen"]], 14, GOLD)
+					label(box, "现在出发：%d 回合 · %d 电力 · %s" % [game.routes[i]["ticks"], forecast["traction"], "安全" if forecast["safe"] else "第%d回合进入致命区" % forecast["first_fatal"]], 14, ACCENT if forecast["safe"] else BAD)
 					label(box, " → ".join(forecast["phases"]), 12, MUTED)
-					button(box, "驶向此站（按当前时钟）", "depart", [i], game.can_depart(i), true)
+					button(box, "驶向此站（按当前时钟）" if forecast["safe"] else "冰雨封锁", "depart", [i], game.can_depart(i), true)
 			if not direct:
 				label(box, "非直连站点，需经中途铁路或先选择初始蓝图。", 13, MUTED)
 
@@ -657,7 +691,7 @@ func render_center():
 	label(queue, "生产执行顺序", 16, ACCENT)
 	label(queue, "先发电，再供暖，最后工业生产；各类设备按车头到车尾、车厢内从左到右结算。", 13, MUTED)
 	var order: Array = []
-	for role_name in ["generator", "heater", "production", "insulation", "storage"]:
+	for role_name in ["generator", "heater", "production", "insulation", "storage", "icebreaker"]:
 		for uid in game.production_order():
 			if game.role(uid) == role_name:
 				order.append(uid)
@@ -701,12 +735,14 @@ func render_module_details():
 	var role = game.role(uid)
 	if role in ["heater", "generator"]:
 		button(box, "关闭设备" if module["enabled"] else "启用设备", "set_enabled", [uid, not module["enabled"]], game.phase != "ended", module["enabled"])
-	if role in ["heater", "insulation", "storage"]:
+	if role in ["heater", "insulation", "storage", "icebreaker"]:
 		label(box, module["last"], 14, ACCENT)
 		if role == "heater":
 			label(box, "低于12°C时自动消耗1电力供暖；优先保留牵引。", 13, MUTED)
 		elif role == "insulation":
 			label(box, "每台减少本车散热；不占用工人。", 13, MUTED)
+		elif role == "icebreaker":
+			label(box, "解冻期停靠时使用，每次2电力/最多2件。无法抵御致命冰雨。", 13, MUTED)
 		else:
 			label(box, "电力容量 +20，当前总容量 %d。" % game.power_capacity(), 13, MUTED)
 		return
@@ -903,7 +939,7 @@ func render_right():
 		button(fuel_row, "+%d · %dC" % [qty, price], "buy", ["power", qty], game.credits >= price and int(game.station["market"].get("power", 0)) >= qty and game.stock("power") + qty <= game.power_capacity())
 	label(fuel_card, "本站电力库存 %d · 燃料用于车载发电" % int(game.station["market"].get("power", 0)), 13, MUTED)
 	var market = card(right_content)
-	label(market, "购入 / 出售价格 · 冰潮提高生存与燃料价格", 13, MUTED)
+	label(market, "购入 / 出售价格 · 预警/解冻改变生存与燃料价格", 13, MUTED)
 	group_picker(market, market_kind, true)
 	for id in RESOURCE_IDS[market_kind]:
 		var offer_stock = int(game.station["market"].get(id, 0))
