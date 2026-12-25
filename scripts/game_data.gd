@@ -145,7 +145,7 @@ const MODULES = {
 		"color": Color("#e0aa57"),
 		"slots": 1,
 		"role": "generator",
-		"desc": "先于供暖和生产执行；消耗真实库存燃料并产生电力及本车余热。容量不足时停止，不丢弃燃料。",
+		"desc": "仅限地下据点；先于加工执行，消耗真实库存燃料产生电力，容量不足时停止。",
 		"recipes": [
 			{"name": "煤炭发电", "grade": 1, "input": {"coal": 1}, "output": {"power": 5}, "energy": 0, "alternatives": [{"name": "木材发电", "input": {"wood": 2}}], "heat": 6},
 			{"name": "燃油发电", "grade": 2, "input": {"refined_fuel": 1}, "output": {"power": 7}, "energy": 0, "alternatives": [], "heat": 5},
@@ -229,6 +229,8 @@ const STATIONS = [
 ]
 const REBUILD_NEEDS = {"structure": 2, "insulation": 2, "repair": 1}
 const TECHS = {
+	"tech_engine_distribution": {"name": "零号引擎配电升级", "module": "locomotive", "desc": "引擎每回合最大输出 +4，可提高工业配额。"},
+	"tech_engine_traction": {"name": "高效牵引传动", "module": "locomotive", "desc": "所有行驶模式的牵引功率 -1（最低1），已出发行程不变。"},
 	"tech_material": {"name": "高效炉料", "module": "material", "desc": "材料加工配方耗电 -1（最低1）。"},
 	"tech_assembly": {"name": "精益工业装配", "module": "assembly", "desc": "工业装配耗电 -1（最低1）。"},
 	"tech_bio": {"name": "生化节能工艺", "module": "bio", "desc": "生物工坊耗电 -1（最低1）。"},

@@ -41,6 +41,8 @@ static func initialize(city: Dictionary, ordinal: int):
 	city["city_type"] = profile["label"]
 	city["products"] = profile["products"].duplicate()
 	city["demand"] = profile["demand"].duplicate()
+	city["power_received"] = 0
+	city["power_generated"] = 0
 	city["population"] = 80 + ordinal * 4
 	city["development"] = 1
 	city["delivered"] = 0
@@ -145,7 +147,18 @@ static func consume_and_produce(city: Dictionary):
 			market[id] = mini(local_limit, int(market[id]) + int(city["development"]))
 	# Background merchant purchases supply a small city budget, not player resources.
 	city["treasury"] = mini(1500, int(city["treasury"]) + 12 + 3 * int(city["development"]))
-	market["power"] = mini(100, int(market["power"]) + 8 + (int(city["development"]) - 1) * 2)
+	# Conventional underground generators have limited capacity and consume fuel.
+	for _batch in range(int(city["development"])):
+		var generated = 0
+		for fuel in [["coal", 1, 5], ["wood", 2, 5], ["refined_fuel", 1, 7]]:
+			if int(market[fuel[0]]) >= int(fuel[1]) and int(market["power"]) + int(fuel[2]) <= 100:
+				market[fuel[0]] -= int(fuel[1])
+				generated = int(fuel[2])
+				break
+		if generated == 0:
+			break
+		market["power"] += generated
+		city["power_generated"] = int(city.get("power_generated", 0)) + generated
 	for product in city["products"]:
 		var spec = WORKSHOPS[product]
 		# At higher tiers existing industry gains throughput without free output.

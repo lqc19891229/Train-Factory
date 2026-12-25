@@ -167,7 +167,6 @@ func thaw_test():
 	check(uid > 0, "build icebreaker normally")
 	check(not game.can_collect(id), "stored tool does not grant physical capability")
 	check(game.place_module(uid, game.cars[1]["uid"], Vector2i(0, 2)), "install tool")
-	game.set_enabled(module_uid(game, "generator"), false)
 	for worker in game.production_order():
 		if game.role(worker) == "heater":
 			game.set_enabled(worker, false)
@@ -175,7 +174,7 @@ func thaw_test():
 	check(not game.can_collect(id), "insufficient energy blocks break ice")
 	game.inventory["power"] = 40
 	game.collect(id)
-	check(game.phase == "station" and game.clock == time + 1 and game.stock(id) == count + 2 and game.stock("power") == 38 and game.station["deposits"][id] == deposit - 2, "thaw harvest consumes power and finite deposit")
+	check(game.phase == "station" and game.clock == time + 1 and game.stock(id) == count + 2 and game.stock("power") == 38 + game.engine_output() and game.station["deposits"][id] == deposit - 2, "thaw harvest consumes power and finite deposit")
 	check(game.uninstall_module(uid), "uninstall tool")
 	check(not game.can_collect(id), "thaw access removed when equipment uninstalled")
 	# Once ice melts, ordinary collection works again.
@@ -330,8 +329,8 @@ func industrial_campaign(seed_value: int):
 
 func mechanics_test():
 	var game = new_game(36)
-	check(game.cars.size() == 2 and game.production_order().size() == 6, "starter workshop and heaters")
-	check(game.allocated() == 4 and game.draft.is_empty(), "starter workers and deterministic research")
+	check(game.cars.size() == 2 and game.production_order().size() == 5, "starter workshop and heaters")
+	check(game.allocated() == 3 and game.draft.is_empty(), "starter workers and deterministic research")
 
 	check(game.routes.size() == 3 and game.can_depart(0), "three routes")
 	var target = game.routes[0]["station"]
@@ -361,30 +360,27 @@ func mechanics_test():
 	check(game.uninstall_module(uid) and game.stock("power") == 80, "storage removal clamps charge")
 	for id in Data.ITEMS:
 		check(game.buy_price(id) > game.sell_price(id), "buy/sell spread " + id)
-	# No electricity consumed and no manufacturing if only traction reserve remains.
-	game.set_enabled(module_uid(game, "generator"), false)
-	for car_data in game.cars:
-		car_data["temp"] = -12.0
-	game.inventory["power"] = game.route_cost(0)
+	# Empty buffer is not a traction constraint; the core is permanently installed.
+	game.inventory["power"] = 0
+	game.industry_limit = 0
+	check(game.can_depart(0), "empty battery can depart a safe route")
 	game.depart(0)
 	var assembly = module_uid(game, "assembly")
-	check(game.preview_production(assembly)["count"] == 0, "forecast protects traction")
+	check(game.preview_production(assembly)["count"] == 0, "zero industrial allocation blocks preview")
 	game.step()
-	check(game.stock("power") == game.remaining_traction() and game.last_tick["heated"] == 0, "heat cannot consume traction reserve")
+	check(game.last_tick["traction"] == 3 and game.last_tick["industry"] == 0 and game.stock("power") > 0, "core supplies traction and charges buffer")
 	game.run_to_station()
-	check(game.phase == "station" and game.stock("power") == 0, "safe arrival with no generator")
+	check(game.phase == "station", "safe arrival with core alone")
 
 func heat_and_alternatives():
 	var game = new_game(28)
-	var gen = module_uid(game, "generator")
 	var before_coal = game.stock("coal")
 	var before_power = game.stock("power")
 	for uid in game.production_order():
 		if game.role(uid) == "heater":
 			game.set_enabled(uid, false)
 	game.wait_station()
-	check(game.stock("coal") == before_coal - 1 and game.stock("power") == before_power + 5, "coal produces finite electricity")
-	game.set_enabled(gen, false)
+	check(game.stock("coal") == before_coal and game.stock("power") == before_power + game.engine_output(), "core generates without fuel")
 	for car in game.cars:
 		car["temp"] = -18.0
 	var cold = {"phase": 4, "name": "冰潮", "outside": -65, "rain": false, "freeze": true, "thaw": false}
@@ -406,11 +402,67 @@ func heat_and_alternatives():
 	var before_scrap = game.stock("scrap")
 	var result = game.run_jobs(material, game.inventory, 0, 1)
 	check(result["count"] == 1 and game.stock("scrap") == before_scrap - 2, "scrap alternative executed")
-	# A full battery does not consume generator fuel.
+	# A full battery discards excess only; budget cannot be bypassed by stored power.
 	game.inventory["power"] = game.power_capacity()
-	before_coal = game.stock("coal")
-	result = game.run_jobs(gen, game.inventory, 0, 1)
-	check(result["count"] == 0 and game.stock("coal") == before_coal, "no wasted fuel when full")
+	game.industry_limit = 0
+	var full = game.simulate_tick(cold, false, 0, game.inventory.duplicate())
+	check(full["stock"]["power"] == game.power_capacity() and full["wasted"] + full["heated"] == game.engine_output(), "full buffer discards spare output")
+
+func engine_test():
+	var game = new_game(36, true)
+	check(not game.can_build_module("generator") and game.unlocked_blueprints.has("generator"), "combustion generation reserved for underground bases")
+	var base_duration = game.route_duration(0)
+	var base_draw = game.traction_draw()
+	check(game.set_engine_mode("eco") and game.route_duration(0) > base_duration and game.traction_draw() < base_draw, "eco trades longer journey for lower power draw")
+	check(game.set_engine_mode("express") and game.route_duration(0) <= base_duration and game.traction_draw() > base_draw, "express travels faster with greater draw")
+	var schedule = game.route_schedule(0)
+	check(schedule.size() == game.route_duration(0) and game.route_cost(0) == schedule.size() * game.traction_draw(), "route forecast uses actual mode")
+	var calm = {"phase": 0, "name": "平静", "outside": 10, "rain": false, "freeze": false, "thaw": false}
+	game.inventory["power"] = game.power_capacity()
+	game.industry_limit = 1
+	var copy = game.inventory.duplicate()
+	var outcome = game.simulate_tick(calm, true, 0, copy)
+	check(outcome["industry"] <= 1 and outcome["traction"] == 6 and outcome["traction"] + outcome["heated"] + outcome["industry"] <= game.engine_output(), "hard engine output and industry cap")
+	check(outcome["stock"]["power"] <= game.power_capacity() and outcome["generated"] == outcome["traction"] + outcome["heated"] + outcome["industry"], "full-buffer conservation")
+	var credits = game.credits
+	var power_before = game.stock("power")
+	var city = game.station
+	var city_before = city["market"]["power"]
+	check(game.supply_city_power(10) and game.stock("power") == power_before - 10 and city["market"]["power"] == city_before + 10 and city["power_received"] == 10 and game.credits == credits, "finite physical grid donation without money")
+	check(not game.supply_city_power(100) and not game.can_sell("power", 1), "no storage overflow or free energy cash arbitrage")
+	# City power must have a source: disable local fuel extraction for this test.
+	city["raw"] = []
+	city["products"] = []
+	city["demand"] = []
+	for fuel in ["coal", "wood", "refined_fuel"]:
+		city["market"][fuel] = 0
+	city["market"]["power"] = 0
+	CityEconomy.consume_and_produce(city)
+	check(city["market"]["power"] == 0, "unfueled city cannot create energy")
+	city["market"]["coal"] = 1
+	CityEconomy.consume_and_produce(city)
+	check(city["market"]["coal"] == 0 and city["market"]["power"] == 5, "local grid consumes real fuel")
+	game.station["development"] = 2
+	game.rep = 2
+	game.inventory["board"] = 2
+	game.inventory["conductor"] = 2
+	game.inventory["polymer"] = 2
+	check(game.can_research("tech_engine_distribution"), "capital engine research unlocked by development")
+	game.research_blueprint("tech_engine_distribution")
+	for _tick in range(game.research_duration("tech_engine_distribution")):
+		game.tick_research()
+	check(game.engine_output() == 16 and game.can_research("tech_engine_traction"), "engine output upgrade takes effect")
+	game.research_blueprint("tech_engine_traction")
+	for _tick in range(game.research_duration("tech_engine_traction")):
+		game.tick_research()
+	check(game.traction_draw() == 5, "traction efficiency applies")
+	game.adjust_heat_budget(1)
+	game.adjust_industry_limit(2)
+	var path = "user://tf13_engine_%d.save" % Time.get_ticks_usec()
+	check(game.save_campaign(path), "save engine settings")
+	var restored = new_game(77, true)
+	check(restored.load_campaign(path) and restored.engine_mode == "express" and restored.heat_budget == game.heat_budget and restored.industry_limit == 3 and restored.engine_output() == 16 and restored.traction_draw() == 5 and restored.station["power_received"] == 10, "restore core mode, allocations, technology, donation")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 func contract_lifecycle_test():
 	var game = new_game(36)
@@ -674,6 +726,7 @@ func _initialize():
 	thaw_test()
 	world_test()
 	mechanics_test()
+	engine_test()
 	heat_and_alternatives()
 	economy_test()
 	contract_lifecycle_test()
@@ -684,5 +737,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.12 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.13 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

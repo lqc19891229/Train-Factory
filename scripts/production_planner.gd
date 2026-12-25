@@ -1,8 +1,9 @@
 extends RefCounted
 const Data = preload("res://scripts/game_data.gd")
+const EngineCore = preload("res://scripts/perpetual_engine.gd")
 const City = preload("res://scripts/city_economy.gd")
 
-static func distance(world, start: String, target: String) -> int:
+static func distance(world, start: String, target: String, engine_mode: String = "normal") -> int:
 	var remaining = world.nodes.keys()
 	var dist = {start: 0}
 	while not remaining.is_empty():
@@ -17,7 +18,7 @@ static func distance(world, start: String, target: String) -> int:
 		remaining.erase(here)
 		for edge in world.adjacent(here):
 			var next: String = edge["id"]
-			dist[next] = mini(int(dist.get(next, 999)), best + int(edge["ticks"]))
+			dist[next] = mini(int(dist.get(next, 999)), best + EngineCore.duration(engine_mode, int(edge["ticks"])))
 	return 999
 
 static func value(parts: Dictionary) -> int:
@@ -114,9 +115,9 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 	var owner = game if on_train else game.outposts[location]
 	var origin: String = game.destination["id"] if game.phase == "travel" else game.station["id"]
 	var remaining = game.remaining if game.phase == "travel" else 0
-	var travel: int = remaining + distance(game.world, origin, city_id)
+	var travel: int = remaining + distance(game.world, origin, city_id, game.engine_mode)
 	if not on_train:
-		travel = remaining + distance(game.world, origin, location) + distance(game.world, location, city_id)
+		travel = remaining + distance(game.world, origin, location, game.engine_mode) + distance(game.world, location, city_id, game.engine_mode)
 	var item: String = order["item"]
 	var held: int = owner.stock(item)
 	var key: String = city_id + ":" + str(id) + ":" + str(order["remaining"])
