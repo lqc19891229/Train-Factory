@@ -446,6 +446,123 @@ func contract_lifecycle_test():
 	check(restored.load_campaign(path) and restored.contract("start", order2["id"])["state"] == "accepted" and restored.plan_contract("start", order2["id"])["queued"], "pending queue and accepted contract persist")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
+func multilevel_test():
+	var game = new_game(36)
+	var order = game.station["contracts"][0]
+	check(order["item"] == "structure", "starter structure demand")
+	game.buy_outpost()
+	var base = game.outposts["start"]
+	# Fixture represents three installed workshops with no intermediate inventory.
+	base.editable = true
+	var metal = base.add_module("material")
+	var chem = base.add_module("chemical")
+	var assembly = base.add_module("assembly")
+	base.place_module(metal, 1, Vector2i(0, 0))
+	base.place_module(chem, 1, Vector2i(2, 0))
+	base.place_module(assembly, 1, Vector2i(4, 0))
+	base.inventory["scrap"] = 6
+	base.inventory["plastic_scrap"] = 6
+	base.inventory["power"] = 30
+	check(game.specialize_outpost("start", "metal"), "local specialization")
+	game.accept_contract("start", order["id"])
+	var plan = game.plan_contract("start", order["id"], "start")
+	check(plan["steps"].size() == 3 and plan["total_jobs"] == 9 and plan["missing"].is_empty(), "recursive plan expands two intermediates without double counting")
+	check(plan["inputs"].get("scrap", 0) == 6 and plan["inputs"].get("plastic_scrap", 0) == 6, "alternative inputs selected for shared ledger")
+	check(plan["energy"] == 9 and plan["ticks"] == 9 and not plan["bottleneck"].is_empty(), "specialization and bottleneck ETA")
+	check(game.queue_contract("start", order["id"], "start"), "enqueue all dependency stages")
+	check(not game.queue_contract("start", order["id"], "start"), "no duplicate group")
+	base.tick(game.unlocked_techs)
+	check(base.stock("steel") == 2 and base.stock("polymer") == 0 and base.stock("structure") == 0, "only earliest stage runs per tick")
+	for _i in range(8):
+		base.tick(game.unlocked_techs)
+	check(base.stock("structure") == 3 and base.stock("steel") == 0 and base.stock("polymer") == 0 and base.stock("power") == 21, "complete multi-stage manufacture from raw material")
+	check(base.total_jobs == 9, "exact finite batch count")
+	base.tick(game.unlocked_techs)
+	check(base.total_jobs == 9, "all stages enter standby")
+	game.transfer("start", "structure", 3, false)
+	check(game.can_fulfill(order["id"]), "produced structure available for delivery")
+	game.fulfill(order["id"])
+	check(game.trade_delivered == 1, "multi-stage real contract profits")
+	# Clear one member of an enqueued chain, all related tasks must cancel.
+	var other = new_game(36)
+	other.inventory["steel"] = 0
+	other.inventory["polymer"] = 0
+	other.inventory["scrap"] = 6
+	other.inventory["plastic_scrap"] = 6
+	var oid = other.station["order"]["id"]
+	other.accept_contract("start", oid)
+	var op = other.plan_contract("start", oid)
+	check(op["steps"].size() == 3 and other.queue_contract("start", oid), "three-stage train chain")
+	other.clear_production_queue("train", op["steps"][0]["uid"])
+	check(not other.plan_contract("start", oid)["queued"], "editing upstream cancels whole chain")
+
+func cargo_logistics_test():
+	var game = new_game(36)
+	var cap = game.cargo_capacity()
+	check(cap == 140 and game.cargo_used() < cap, "starter cargo and separate power")
+	check(game.can_build_car("freight"), "cargo carriage affordable")
+	game.build_car("freight")
+	check(game.cargo_capacity() == cap + 180, "freight carriage adds space")
+	game.inventory["ice"] += game.cargo_free()
+	var cash = game.credits
+	check(not game.can_buy("wood", 1) and not game.can_collect("ice"), "full hold blocks acquisition")
+	game.buy("wood", 1)
+	check(game.credits == cash and game.cargo_used() == game.cargo_capacity(), "failed purchase consumes no money")
+	var chem = module_uid(game, "chemical")
+	game.set_recipe(chem, 2)
+	var ice_before = game.stock("ice")
+	var power_before = game.stock("power")
+	var blocked = game.run_jobs(chem, game.inventory, 0, 1)
+	check(blocked["count"] == 0 and game.stock("ice") == ice_before and game.stock("power") == power_before, "net-expanding production blocked atomically")
+	var trip = new_game(36)
+	trip.buy_outpost()
+	var first = trip.routes[0]["station"]["id"]
+	check(trip.can_depart(0), "actual trip to second city")
+	trip.depart(0)
+	trip.run_to_station()
+	check(trip.phase == "station" and trip.station["id"] == first, "arrive second city")
+	trip.buy_outpost()
+	check(trip.outposts.size() == 2, "two actual purchased bases")
+	trip.transfer(first, "wood", 4, true)
+	var own_wood = trip.stock("wood")
+	check(trip.create_shipment(first, "start", "wood", 4), "create repeated freight order")
+	check(not trip.create_shipment(first, "start", "wood", 4), "duplicate route item rejected")
+	trip.toggle_shipment(trip.shipments[0]["id"])
+	trip.service_logistics()
+	check(trip.shipments[0]["onboard"] == 0, "paused logistics never loads")
+	trip.toggle_shipment(trip.shipments[0]["id"])
+	trip.service_logistics()
+	var shipment = trip.shipments[0]
+	check(shipment["onboard"] == 4 and trip.outposts[first].stock("wood") == 0 and trip.stock("wood") == own_wood, "manifest is isolated and uses real source stock")
+	check(trip.freight_onboard() == 4, "manifest occupies train capacity")
+	trip.service_logistics()
+	check(shipment["onboard"] == 4 and trip.outposts["start"].stock("wood") == 0, "cannot duplicate or teleport freight")
+	# Persist in-transit consignment while stopped.
+	var path = "user://tf11_freight_%d.save" % Time.get_ticks_usec()
+	check(trip.save_campaign(path), "save loaded freight")
+	var loaded = new_game(44)
+	check(loaded.load_campaign(path) and loaded.shipments == trip.shipments and loaded.cargo_used() == trip.cargo_used(), "freight save and capacity persist")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var index = -1
+	for i in range(trip.routes.size()):
+		if trip.routes[i]["station"]["id"] == "start":
+			index = i
+			break
+	check(index >= 0 and trip.can_depart(index), "safe return to destination")
+	if index >= 0 and trip.can_depart(index):
+		trip.outposts["start"].inventory["ice"] = trip.outposts["start"].cargo_capacity() - 2
+		trip.depart(index)
+		trip.run_to_station()
+		check(trip.phase == "station" and trip.station["id"] == "start", "freight actually arrives")
+		check(shipment["onboard"] == 2 and shipment["delivered"] == 2 and trip.outposts["start"].stock("wood") == 2, "partial automatic unloading at nearly full destination")
+		trip.transfer("start", "ice", 2, false)
+		trip.service_logistics()
+		check(shipment["onboard"] == 0 and shipment["delivered"] == 4 and trip.outposts["start"].stock("wood") == 4, "remaining freight delivered after capacity freed")
+	# Cancel changes custody without changing space or destroying cargo.
+	var load_before = loaded.cargo_used()
+	loaded.cancel_shipment(loaded.shipments[0]["id"])
+	check(loaded.shipments.is_empty() and loaded.stock("wood") == own_wood + 4 and loaded.cargo_used() == load_before, "cancel releases manifest into hold")
+
 func archive_test():
 	var path = "user://tf08_test_%d.cfg" % Time.get_ticks_usec()
 	var game = State.new(path)
@@ -467,8 +584,10 @@ func _initialize():
 	heat_and_alternatives()
 	economy_test()
 	contract_lifecycle_test()
+	multilevel_test()
+	cargo_logistics_test()
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.10 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.11 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
