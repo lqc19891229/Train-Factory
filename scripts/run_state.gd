@@ -6,7 +6,7 @@ const WorldMap = preload("res://scripts/world_map.gd")
 const MAX_LEGS = 12
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v07.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v08.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -45,6 +45,8 @@ var wetness = 0
 var icing = 0
 var crew_health = 100
 var last_tick: Dictionary = {}
+var fatal_position: Variant = null
+var fatal_weather: Dictionary = {}
 
 
 func _init(file_path: String = ARCHIVE_PATH):
@@ -100,6 +102,8 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	icing = 0
 	crew_health = 100
 	last_tick.clear()
+	fatal_position = null
+	fatal_weather.clear()
 	rep = 0
 	legs = 0
 	cars.clear()
@@ -151,7 +155,7 @@ func start(seed_override: int = -1, origin: String = "standard"):
 		credits -= 15
 	initial_draft = true
 	make_draft(true)
-	record("冻雨纪元 · 铁路生命线远征开始。关注冰潮预报、供暖与重建清单。")
+	record("冻雨纪元 · 铁路生命线远征开始。冰雨禁区会立即摧毁列车！提前撤离，解冻后使用破冰采掘机回收物资。")
 
 func record(message: String):
 	log.push_front(message)
@@ -389,18 +393,29 @@ func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 	result["order_done"] = order.is_empty()
 	return result
 
+func has_icebreaker() -> bool:
+	for uid in modules:
+		if modules[uid]["car_uid"] != -1 and role(uid) == "icebreaker":
+			return true
+	return false
+
+func can_collect(id: String) -> bool:
+	return phase == "station" and gather_left > 0 and int(station["deposits"].get(id, 0)) > 0 and gather_rate() > 0
+
 func collect(id: String):
-	if phase != "station" or gather_left <= 0:
+	if not can_collect(id):
 		return
-	var available = int(station["deposits"].get(id, 0))
-	var amount = mini(gather_rate(), available)
-	if amount <= 0:
-		return
-	station["deposits"][id] = available - amount
+	var weather = current_weather()
+	var amount = mini(gather_rate(), int(station["deposits"][id]))
+	if weather["thaw"]:
+		change_stock("power", -2)
 	gather_left -= 1
-	change_stock(id, amount)
-	record("采集 %s ×%d，剩余采集 %d 次。" % [Data.item_name(id), amount, gather_left])
 	advance_station()
+	if phase != "station":
+		return
+	station["deposits"][id] -= amount
+	change_stock(id, amount)
+	record("%s %s ×%d，剩余采集 %d 次。" % ["破冰采集" if weather["thaw"] else "采集", Data.item_name(id), amount, gather_left])
 
 func extend_stop():
 	if phase != "station" or extra_gather >= 2 or credits < 6 or final_station():
@@ -483,12 +498,16 @@ func power_capacity() -> int:
 	return capacity
 
 func train_position() -> Vector2:
+	if fatal_position != null:
+		return fatal_position
 	if phase == "travel" and distance > 0:
 		var pos: Vector2 = station["pos"]
 		return pos.lerp(destination["pos"], float(distance - remaining) / distance)
 	return station.get("pos", Vector2.ZERO)
 
 func current_weather() -> Dictionary:
+	if not fatal_weather.is_empty():
+		return fatal_weather
 	if phase == "travel" and remaining < distance:
 		return travel_schedule[distance - remaining - 1]["weather"]
 	return Weather.at(station, clock)
@@ -499,39 +518,71 @@ func next_weather() -> Dictionary:
 	return Weather.at(station, clock + 1)
 
 func gather_rate() -> int:
-	return Weather.gather_yield(Weather.at(station, clock + 1))
+	var weather = current_weather()
+	if weather["thaw"] and (not has_icebreaker() or stock("power") < 2):
+		return 0
+	return Weather.gather_yield(weather)
 
-func route_schedule(index: int) -> Array:
+func route_schedule(index: int, departure_tick: int = -1) -> Array:
 	var route = routes[index]
 	var target = route["station"]
 	var ticks = int(route["ticks"])
 	var pos: Vector2 = station["pos"]
 	var schedule = []
+	var departure = clock if departure_tick < 0 else departure_tick
 	for t in range(1, ticks + 1):
 		var fraction = float(t) / ticks
 		var bias = roundi(lerpf(float(station.get("bias", 0)), float(target.get("bias", 0)), fraction))
-		var weather = Weather.at_position(pos.lerp(target["pos"], fraction), clock + t, bias, world.front_offset)
-		schedule.append({"weather": weather, "cost": 2 if weather["phase"] in [4, 5] else 1})
+		var weather = Weather.at_position(pos.lerp(target["pos"], fraction), departure + t, bias, world.front_offset)
+		var impact = {}
+		var impact_pos = Vector2.ZERO
+		if t == 1:
+			var departure_weather = Weather.at(station, departure)
+			if departure_weather["fatal"]:
+				impact = departure_weather
+				impact_pos = pos
+		# Subdivide a travel tick to avoid skipping a narrow lethal corridor.
+		for sub in range(1, 9):
+			if not impact.is_empty():
+				break
+			var sub_fraction = (float(t - 1) + float(sub) / 8.0) / ticks
+			var sample = pos.lerp(target["pos"], sub_fraction)
+			var sample_bias = roundi(lerpf(float(station.get("bias", 0)), float(target.get("bias", 0)), sub_fraction))
+			var sample_weather = Weather.at_position(sample, departure + t, sample_bias, world.front_offset)
+			if sample_weather["fatal"]:
+				impact = sample_weather
+				impact_pos = sample
+				break
+		schedule.append({"weather": weather, "cost": 1, "impact": impact, "impact_pos": impact_pos})
 	return schedule
 
-func forecast_route(index: int) -> Dictionary:
+func forecast_route(index: int, departure_tick: int = -1) -> Dictionary:
 	var low = 999
-	var frozen = 0
-	var rain = 0
 	var phases: Array[String] = []
 	var traction = 0
-	var schedule = route_schedule(index)
-	for step_data in schedule:
+	var first_fatal = 0
+	var schedule = route_schedule(index, departure_tick)
+	for i in range(schedule.size()):
+		var step_data = schedule[i]
 		var weather = step_data["weather"]
 		low = mini(low, int(weather["outside"]))
-		if weather["phase"] in [4, 5]:
-			frozen += 1
-		if weather["rain"]:
-			rain += 1
-		phases.append(weather["name"])
+		if not step_data["impact"].is_empty():
+			if first_fatal == 0:
+				first_fatal = i + 1
+			phases.append("致命冰雨")
+			low = mini(low, int(step_data["impact"]["outside"]))
+		else:
+			phases.append(weather["name"])
 		traction += int(step_data["cost"])
 	var ending = schedule.back()["weather"]
-	return {"low": low, "frozen": frozen, "rain": rain, "phases": phases, "arrival": ending["name"], "arrival_temp": ending["outside"], "traction": traction}
+	return {"low": low, "safe": first_fatal == 0, "first_fatal": first_fatal, "phases": phases,
+		"arrival": ending["name"], "arrival_temp": ending["outside"], "traction": traction}
+
+func has_safe_route(departure_tick: int = -1) -> bool:
+	for i in range(routes.size()):
+		if forecast_route(i, departure_tick)["safe"]:
+			return true
+	return false
 
 func remaining_traction() -> int:
 	var total = 0
@@ -647,6 +698,8 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 				results[uid] = {"count": 0, "uses": {}, "status": "被动保温 · 减少本车散热"}
 			"storage":
 				results[uid] = {"count": 0, "uses": {}, "status": "储电架 · 容量+20"}
+			"icebreaker":
+				results[uid] = {"count": 0, "uses": {}, "status": "已就绪 · 解冻期停站破冰"}
 	# Industrial production only runs en route, with thermal derating.
 	for uid in order:
 		if role(uid) != "production":
@@ -688,7 +741,17 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 		"wet": exposure["wet"], "ice": exposure["ice"], "health": clampi(health, 0, 100),
 		"generated": generated, "heated": heated, "jobs": jobs, "industry": industrial_energy}
 
+func succumb_to_ice_rain(weather: Dictionary, pos: Vector2):
+	clock += 1
+	fatal_weather = weather.duplicate()
+	fatal_position = pos
+	crew_health = 0
+	end(false, "列车未能及时撤出冰雨禁区，移动文明全军覆没。")
+
 func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cost: int = 1):
+	if weather.get("fatal", false):
+		succumb_to_ice_rain(weather, train_position())
+		return
 	var outcome = simulate_tick(weather, traveling, reserve, inventory.duplicate(), traction_cost)
 	inventory = outcome["stock"]
 	for car in cars:
@@ -701,7 +764,7 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 	crew_health = outcome["health"]
 	last_tick = {"generated": outcome["generated"], "heated": outcome["heated"], "jobs": outcome["jobs"], "industry": outcome["industry"]}
 	if crew_health <= 0:
-		end(false, "持续冰潮导致乘员状态耗尽，列车远征终止。")
+		end(false, "持续低温导致乘员状态耗尽，列车远征终止。")
 
 func advance_station():
 	if phase == "station":
@@ -714,9 +777,19 @@ func preview_production(uid: int) -> Dictionary:
 	var empty = {"count": 0, "uses": {}}
 	if phase == "ended" or (phase == "station" and routes.is_empty()):
 		return empty
-	var schedule = travel_schedule if phase == "travel" else route_schedule(0)
+	var route_index = -1
+	if phase == "station":
+		for i in range(routes.size()):
+			if forecast_route(i)["safe"]:
+				route_index = i
+				break
+		if route_index < 0:
+			return empty
+	var schedule = travel_schedule if phase == "travel" else route_schedule(route_index)
 	var index = distance - remaining if phase == "travel" else 0
-	var total = remaining_traction() if phase == "travel" else route_cost(0)
+	var total = remaining_traction() if phase == "travel" else route_cost(route_index)
+	if not schedule[index]["impact"].is_empty():
+		return empty
 	var available = inventory.duplicate()
 	if int(available["power"]) < total:
 		return empty
@@ -810,9 +883,9 @@ func sell_price(id: String) -> int:
 		base += 3
 	var weather = current_weather()
 	if id in ["coal", "wood", "refined_fuel", "fuel_pack", "ration", "medkit", "insulation"]:
-		if weather["phase"] in [4, 5]:
-			base += 3
-		elif weather["phase"] in [1, 2, 3]:
+		if weather["thaw"]:
+			base += 2
+		elif weather["phase"] == Weather.WARNING:
 			base += 1
 	elif weather["thaw"] and id in ["scrap", "ewaste", "cell"]:
 		base = maxi(1, base - 1)
@@ -861,7 +934,7 @@ func route_cost(index: int) -> int:
 	return int(forecast_route(index)["traction"])
 
 func can_depart(index: int) -> bool:
-	return phase == "station" and not initial_draft and draft.is_empty() and legs < MAX_LEGS and index >= 0 and index < routes.size() and stock("power") >= route_cost(index)
+	return phase == "station" and not initial_draft and draft.is_empty() and legs < MAX_LEGS and index >= 0 and index < routes.size() and stock("power") >= route_cost(index) and forecast_route(index)["safe"]
 
 func depart(index: int):
 	if not can_depart(index):
@@ -877,7 +950,11 @@ func depart(index: int):
 func step():
 	if phase != "travel":
 		return
-	var cost = int(travel_schedule[distance - remaining]["cost"])
+	var step_data = travel_schedule[distance - remaining]
+	var cost = int(step_data["cost"])
+	if not step_data["impact"].is_empty():
+		succumb_to_ice_rain(step_data["impact"], step_data["impact_pos"])
+		return
 	if stock("power") < cost:
 		end(false, "牵引电力耗尽，列车停在荒野。")
 		return
