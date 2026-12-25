@@ -3,7 +3,7 @@ const Data = preload("res://scripts/game_data.gd")
 const EngineCore = preload("res://scripts/perpetual_engine.gd")
 const City = preload("res://scripts/city_economy.gd")
 
-static func distance(world, start: String, target: String, engine_mode: String = "normal") -> int:
+static func distance(world, start: String, target: String, engine_mode: String = "normal", game = null) -> int:
 	var remaining = world.nodes.keys()
 	var dist = {start: 0}
 	while not remaining.is_empty():
@@ -18,7 +18,9 @@ static func distance(world, start: String, target: String, engine_mode: String =
 		remaining.erase(here)
 		for edge in world.adjacent(here):
 			var next: String = edge["id"]
-			dist[next] = mini(int(dist.get(next, 999)), best + EngineCore.duration(engine_mode, int(edge["ticks"])))
+			var base_ticks = int(edge["ticks"]) if game == null else game.rail_base_ticks(here, next)
+			if base_ticks > 0:
+				dist[next] = mini(int(dist.get(next, 999)), best + EngineCore.duration(engine_mode, base_ticks))
 	return 999
 
 static func value(parts: Dictionary) -> int:
@@ -115,7 +117,7 @@ static func procurement(game, missing: Dictionary, origin: String) -> Dictionary
 	var cash = 0
 	var distances = {}
 	for city_id in game.world_stations:
-		distances[city_id] = distance(game.world, origin, city_id, game.engine_mode)
+		distances[city_id] = distance(game.world, origin, city_id, game.engine_mode, game)
 	for item in missing:
 		var left = int(missing[item])
 		var candidates = []
@@ -158,9 +160,9 @@ static func plan_order(game, city_id: String, order: Dictionary, location: Strin
 	var owner = game if on_train else game.outposts[location]
 	var origin: String = game.destination["id"] if game.phase == "travel" else game.station["id"]
 	var remaining = game.remaining if game.phase == "travel" else 0
-	var travel: int = remaining + distance(game.world, origin, city_id, game.engine_mode)
+	var travel: int = remaining + distance(game.world, origin, city_id, game.engine_mode, game)
 	if not on_train:
-		travel = remaining + distance(game.world, origin, location, game.engine_mode) + distance(game.world, location, city_id, game.engine_mode)
+		travel = remaining + distance(game.world, origin, location, game.engine_mode, game) + distance(game.world, location, city_id, game.engine_mode, game)
 	if order.get("stock_plan", false):
 		travel = 0
 	var weather_eta = -2
