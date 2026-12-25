@@ -25,7 +25,7 @@ func _draw():
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#14212a"))
 	# Weather is sampled at map coordinates, with the same forecast function as travel.
 	var tick = game.clock + forecast_offset
-	var colors = [Color("#253730"), Color("#275a84"), Color("#326c9b"), Color("#826139"), Color("#48698b"), Color("#344b72"), Color("#346665"), Color("#365352")]
+	var colors = [Color("#253730"), Color("#a47630"), Color("#a13746"), Color("#346e94")]
 	var cell = Vector2(size.x / 48.0, size.y / 24.0)
 	for x in range(48):
 		for y in range(24):
@@ -38,7 +38,16 @@ func _draw():
 		var b = project(game.world.nodes[edge["b"]]["pos"])
 		var adjacent = game.phase == "station" and game.station["id"] in [edge["a"], edge["b"]]
 		draw_line(a, b, Color("#101820"), 5.0, true)
-		draw_line(a, b, Color("#e8be7b") if adjacent else Color("#8195a2"), 2.1, true)
+		var rail_color = Color("#8195a2")
+		if adjacent:
+			rail_color = Color("#e8be7b")
+			for i in range(game.routes.size()):
+				var target_id = game.routes[i]["station"]["id"]
+				if target_id in [edge["a"], edge["b"]]:
+					if not game.forecast_route(i, tick)["safe"]:
+						rail_color = Color("#eb6d78")
+					break
+		draw_line(a, b, rail_color, 2.1, true)
 	for id in game.world.nodes:
 		var point = project(game.world.nodes[id]["pos"])
 		var visited = game.world_stations[id]["name"] in game.visited
@@ -54,7 +63,7 @@ func _draw():
 			draw_string(map_font, point + Vector2(-12, 25), caption, HORIZONTAL_ALIGNMENT_CENTER, 24, 13, Color.WHITE)
 	var train_point = project(game.train_position())
 	draw_circle(train_point, 15, Color("#14212a"))
-	draw_circle(train_point, 11, Color("#ffb657"))
+	draw_circle(train_point, 11, Color("#ff6976") if not game.fatal_weather.is_empty() else Color("#ffb657"))
 	draw_rect(Rect2(train_point - Vector2(7, 4), Vector2(14, 8)), Color("#302c24"))
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#50616a"), false, 1.0)
 
