@@ -1,11 +1,13 @@
 extends RefCounted
 ## Independent 8×4 underground room; implements the shared grid's layout interface.
+const Cargo = preload("res://scripts/cargo.gd")
 const Queue = preload("res://scripts/production_queue.gd")
 const Data = preload("res://scripts/game_data.gd")
 const SIZE = Vector2i(8, 4)
 const BASE_POWER = 40
 const WORKERS = 3
 var city_id = ""
+var specialization = "general"
 var inventory: Dictionary = {}
 var modules: Dictionary = {}
 var next_uid = 1
@@ -22,6 +24,28 @@ func _init(id: String = ""):
 
 func stock(id: String) -> int:
 	return int(inventory.get(id, 0))
+
+func cargo_capacity() -> int:
+	return Cargo.BASE_CAPACITY
+
+func cargo_used() -> int:
+	return Cargo.used(inventory)
+
+func cargo_free() -> int:
+	return maxi(0, cargo_capacity() - cargo_used())
+
+func recipe_energy(recipe: Dictionary, module_id: String, techs: Array) -> int:
+	var energy = int(recipe["energy"])
+	for tech in techs:
+		if Data.TECHS[tech]["module"] == module_id:
+			energy = maxi(1, energy - 1) if energy > 0 else 0
+			break
+	if specialization != "general" and energy > 1:
+		for item in recipe["output"]:
+			if Data.ITEMS[item].get("industry", "") == specialization:
+				energy -= 1
+				break
+	return energy
 
 func power_capacity() -> int:
 	var cap = BASE_POWER
@@ -114,6 +138,7 @@ func add_module(id: String) -> int:
 func tick(techs: Array):
 	last_jobs = 0
 	var order = modules_in_car(1)
+	var active_stages = Queue.stages(modules)
 	# The same module recipes and alternatives as on the train, but no traction or heat cost underground.
 	for role in ["generator", "production"]:
 		for module in order:
@@ -123,13 +148,12 @@ func tick(techs: Array):
 			module["last"] = "待机 · 停用" if not module["enabled"] else "待机 · 缺工人"
 			if not module["enabled"] or int(module["workers"]) <= 0:
 				continue
+			if not Queue.ready(module, active_stages):
+				module["last"] = "上游工序尚未完成"
+				continue
 			var recipe = spec["recipes"][module["recipe"]]
 			var plans = Data.material_plans(recipe)
-			var energy = int(recipe["energy"])
-			for tech in techs:
-				if Data.TECHS[tech]["module"] == module["id"]:
-					energy = maxi(1, energy - 1) if energy > 0 else 0
-					break
+			var energy = recipe_energy(recipe, module["id"], techs)
 			var made = 0
 			for _worker in range(Queue.limit(module, int(module["workers"]))):
 				var chosen = -1
@@ -150,6 +174,9 @@ func tick(techs: Array):
 				if stock("power") < energy or stock("power") - energy + int(recipe["output"].get("power", 0)) > power_capacity():
 					module["last"] = "电力不足 / 电池已满"
 					break
+				if cargo_used() + Cargo.delta(plans[chosen]["input"], recipe["output"]) > cargo_capacity():
+					module["last"] = "地下仓储已满 · 暂停生产"
+					break
 				inventory["power"] -= energy
 				for item in plans[chosen]["input"]:
 					inventory[item] -= int(plans[chosen]["input"][item])
@@ -167,11 +194,12 @@ func tick(techs: Array):
 					module["last"] = "计划完成 · 待机"
 
 func snapshot() -> Dictionary:
-	return {"city_id": city_id, "inventory": inventory.duplicate(true), "modules": modules.duplicate(true),
+	return {"city_id": city_id, "specialization": specialization, "inventory": inventory.duplicate(true), "modules": modules.duplicate(true),
 		"next_uid": next_uid, "total_jobs": total_jobs, "last_jobs": last_jobs}
 
 func restore(data: Dictionary):
 	city_id = data["city_id"]
+	specialization = data.get("specialization", "general")
 	inventory = data["inventory"].duplicate(true)
 	modules = data["modules"].duplicate(true)
 	next_uid = int(data["next_uid"])
