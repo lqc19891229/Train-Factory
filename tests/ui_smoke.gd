@@ -1,4 +1,5 @@
 extends SceneTree
+const Weather = preload("res://scripts/weather.gd")
 
 func _initialize():
 	call_deferred("run")
@@ -61,6 +62,14 @@ func run():
 		if scene.game.routes[i]["station"]["id"] == "start":
 			back = i
 	assert(back >= 0)
+	if not scene.game.forecast_route(back)["safe"]:
+		scene.action("depart", [back])
+		await process_frame
+		assert(scene.game.phase == "station")
+		# A fixture moves the clock to a safe window to test the return UI.
+		scene.game.clock = 0
+		scene.refresh()
+		await process_frame
 	scene.action("depart", [back])
 	await process_frame
 	assert(scene.game.phase == "travel")
@@ -73,5 +82,33 @@ func run():
 	scene.action("start", [77])
 	await process_frame
 	assert(scene.game.legs == 0 and scene.game.initial_draft)
+	scene.action("choose_blueprint", [scene.game.draft[0]])
+	var found = false
+	for id in scene.game.world_stations:
+		for t in range(Weather.CYCLE):
+			if Weather.at(scene.game.world_stations[id], t)["phase"] == Weather.THAW:
+				scene.game.station = scene.game.world_stations[id]
+				scene.game.clock = t
+				scene.game.generate_routes()
+				found = true
+				break
+		if found:
+			break
+	assert(found and not scene.game.has_icebreaker())
+	scene.action("left_mode", ["station"])
+	await process_frame
+	scene.action("show_icebreaker", [])
+	await process_frame
+	assert(scene.center_mode == "build" and scene.module_build_id == "icebreaker")
+	scene.action("build_module", ["icebreaker"])
+	await process_frame
+	var tool_uid = scene.selected_module_uid
+	assert(scene.game.place_module(tool_uid, scene.game.cars[1]["uid"], Vector2i(0, 2)))
+	scene.refresh()
+	await process_frame
+	assert(scene.game.has_icebreaker())
+	scene.select_module(tool_uid)
+	await process_frame
+	assert(scene.game.can_collect(scene.game.station["deposits"].keys()[0]))
 	print("UI SMOKE PASS")
 	quit()
