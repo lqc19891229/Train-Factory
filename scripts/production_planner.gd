@@ -107,10 +107,53 @@ static func expand(game, owner, state: Dictionary, item: String, qty: int, visit
 	state["cost"] += needed * int(Data.ITEMS[item]["price"])
 	return state
 
+## Offer a price-aware, bounded shopping list. Prices and availability are a
+## snapshot, not reservations, route forecasts or automatic transactions.
+static func procurement(game, missing: Dictionary, origin: String) -> Dictionary:
+	var suggestions = []
+	var unable = {}
+	var cash = 0
+	var distances = {}
+	for city_id in game.world_stations:
+		distances[city_id] = distance(game.world, origin, city_id, game.engine_mode)
+	for item in missing:
+		var left = int(missing[item])
+		var candidates = []
+		for city_id in game.world_stations:
+			var available = game.market_available(city_id, item)
+			if available <= 0:
+				continue
+			var qty = mini(left, available)
+			var quote = game.market_quote(city_id, item, qty, true)
+			candidates.append({"city": city_id, "available": available, "score": float(quote + 2 * int(distances[city_id])) / qty})
+		candidates.sort_custom(func(a,b): return a["score"] < b["score"] if a["score"] != b["score"] else a["city"] < b["city"])
+		for candidate in candidates:
+			if left == 0:
+				break
+			var qty = mini(left, int(candidate["available"]))
+			var price = game.market_quote(candidate["city"], item, qty, true)
+			suggestions.append({"city": candidate["city"], "item": item, "qty": qty, "cost": price, "distance": distances[candidate["city"]]})
+			cash += price
+			left -= qty
+		if left > 0:
+			unable[item] = left
+	return {"sources": suggestions, "cash": cash, "unavailable": unable}
+
+static func stock_plan(game, item: String, quantity: int, location: String) -> Dictionary:
+	if not item in Data.MATERIALS + Data.GOODS or quantity <= 0 or quantity > 30 or (location != "train" and not game.outposts.has(location)):
+		return {}
+	var origin: String = game.destination["id"] if game.phase == "travel" else game.station["id"]
+	var target: String = origin if location == "train" else location
+	var order = {"item": item, "qty": quantity, "pay": 0, "remaining": 1, "id": -1, "deadline": -1, "stock_plan": true}
+	return plan_order(game, target, order, location)
+
 static func plan(game, city_id: String, id: int, location: String) -> Dictionary:
 	var order: Dictionary = game.contract(city_id, id)
 	if order.is_empty() or (location != "train" and not game.outposts.has(location)):
 		return {}
+	return plan_order(game, city_id, order, location)
+
+static func plan_order(game, city_id: String, order: Dictionary, location: String) -> Dictionary:
 	var on_train = location == "train"
 	var owner = game if on_train else game.outposts[location]
 	var origin: String = game.destination["id"] if game.phase == "travel" else game.station["id"]
@@ -118,9 +161,12 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 	var travel: int = remaining + distance(game.world, origin, city_id, game.engine_mode)
 	if not on_train:
 		travel = remaining + distance(game.world, origin, location, game.engine_mode) + distance(game.world, location, city_id, game.engine_mode)
+	if order.get("stock_plan", false):
+		travel = 0
 	var item: String = order["item"]
+	var target_qty = City.outstanding(order)
 	var held: int = owner.stock(item)
-	var key: String = city_id + ":" + str(id) + ":" + str(order["remaining"])
+	var key: String = "stock:" + location + ":" + item if order.get("stock_plan", false) else city_id + ":" + str(order["id"]) + ":" + str(order["remaining"])
 	var queued = false
 	var locations = [game.modules]
 	for base in game.outposts.values():
@@ -141,8 +187,8 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 			var materials = Data.material_plans(recipes[task["recipe"]])[task["mode"]]["input"]
 			for material in materials:
 				available[material] = maxi(0, int(available.get(material, 0)) - int(materials[material]) * int(task["remaining"]))
-	var needed = maxi(0, int(order["qty"]) - int(available.get(item, 0)))
-	var state = expand(game, owner, {"stock": available, "surplus": {}, "used": {}, "missing": {}, "energy": 0, "cost": 0, "steps": []}, item, int(order["qty"]), [], on_train)
+	var needed = maxi(0, target_qty - int(available.get(item, 0)))
+	var state = expand(game, owner, {"stock": available, "surplus": {}, "used": {}, "missing": {}, "energy": 0, "cost": 0, "steps": []}, item, target_qty, [], on_train)
 	var steps: Array = state["steps"]
 	var serial_ticks = 0
 	var waiting = 0
@@ -151,13 +197,22 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 	var peak = -1
 	var visited_modules = []
 	var total_jobs = 0
+	var power_blocked = false
+	var grid_budget = maxi(0, mini(game.industry_limit, game.engine_output() - game.traction_draw() - game.heat_budget)) if on_train else 0
 	for i in range(steps.size()):
 		var step: Dictionary = steps[i]
 		step["stage"] = i
 		total_jobs += int(step["jobs"])
 		var uid = step["uid"]
 		var module = owner.modules[uid]
-		var turns = ceili(float(step["jobs"]) / int(step["workers"]))
+		var throughput = int(step["workers"])
+		if on_train:
+			var per_job = maxi(1, ceili(float(step["energy"]) / int(step["jobs"])))
+			throughput = mini(throughput, floori(float(grid_budget) / per_job))
+			if throughput == 0:
+				power_blocked = true
+		step["jobs_per_tick"] = throughput
+		var turns = ceili(float(step["jobs"]) / maxi(1, throughput))
 		step["ticks"] = turns
 		serial_ticks += turns
 		loads[uid] = int(loads.get(uid, 0)) + turns
@@ -171,8 +226,14 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 	var ticks = serial_ticks + waiting
 	var delivery_ticks = maxi(travel, ticks) if on_train else travel + ticks
 	var transport = maxi(travel, ticks) * 2 if on_train else travel * 2
-	var result = {"held": held, "needed": needed, "available_held": int(available.get(item, 0)), "travel": travel,
-		"cost": state["cost"], "transport": transport, "eta": delivery_ticks, "jobs": 0, "total_jobs": total_jobs,
+	var purchase_origin = origin if on_train else location
+	var shopping = procurement(game, state["missing"], purchase_origin) if not state["missing"].is_empty() else {"sources": [], "cash": 0, "unavailable": {}}
+	# Existing inventory is valued at catalog price, and uncovered quantities
+	# at catalog price only as a clearly indicated estimate; purchased items use
+	# actual marginal market quotations. Eternal core energy has no cash cost.
+	var cost = value(state["used"]) + int(shopping["cash"]) + value(shopping["unavailable"]) + (0 if on_train else int(state["energy"]) * int(Data.ITEMS["power"]["price"]))
+	var result = {"key": key, "target": target_qty, "pay": City.unpaid(order), "procurement": shopping, "power_blocked": power_blocked, "grid_budget": grid_budget, "held": held, "needed": needed, "available_held": int(available.get(item, 0)), "travel": travel,
+		"cost": cost, "transport": transport, "eta": delivery_ticks, "jobs": 0, "total_jobs": total_jobs,
 		"missing": state["missing"], "inputs": state["used"], "surplus": state["surplus"], "energy": state["energy"], "steps": steps,
 		"ticks": ticks, "waiting": waiting, "bottleneck": bottleneck, "bottleneck_ticks": maxi(0, peak),
 		"can_queue": not queued and not steps.is_empty(), "queued": queued, "source": "库存 / 采购"}
@@ -184,6 +245,6 @@ static func plan(game, city_id: String, id: int, location: String) -> Dictionary
 		result["inputs"] = state["used"]
 		result["energy"] = state["energy"]
 		result["ticks"] = ticks
-	result["profit"] = int(order["pay"]) - int(result["cost"]) - int(result["transport"])
-	result["slack"] = 0 if order.get("development_project", false) else int(order["deadline"]) - game.clock - int(result["eta"])
+	result["profit"] = City.unpaid(order) - int(result["cost"]) - int(result["transport"])
+	result["slack"] = 0 if order.get("development_project", false) or order.get("stock_plan", false) else int(order["deadline"]) - game.clock - int(result["eta"])
 	return result
