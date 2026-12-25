@@ -12,10 +12,19 @@ func run():
 	await process_frame
 	var capital = Development.CAPITAL
 	assert(scene.game.station["id"] == capital and scene.game.routes.size() >= 2 and scene.game.outposts.is_empty())
-	for mode in ["map", "orders", "research", "module", "logistics"]:
+	for mode in ["map", "orders", "research", "module", "logistics", "energy"]:
 		scene.action("center_mode", [mode])
 		await process_frame
 		assert(scene.center_mode == mode)
+	scene.action("set_engine_mode", ["eco"])
+	await process_frame
+	assert(scene.game.engine_mode == "eco")
+	scene.action("set_engine_mode", ["normal"])
+	scene.action("adjust_heat_budget", [1])
+	scene.action("adjust_industry_limit", [-1])
+	scene.action("supply_city_power", [5])
+	await process_frame
+	assert(scene.game.heat_budget == 3 and scene.game.industry_limit == 11 and scene.game.station["power_received"] == 5)
 	scene.action("open_development", [capital])
 	await process_frame
 	assert(scene.center_mode == "development")
@@ -91,5 +100,5 @@ func run():
 	await process_frame
 	assert(scene.game.outposts.has(capital) and scene.game.world_stations[capital]["development_progress"]["structure"] == 1 and scene.game.unlocked_blueprints.has("precision"))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.12 UI SMOKE PASS")
+	print("V0.13 UI SMOKE PASS")
 	quit()
