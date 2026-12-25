@@ -72,7 +72,7 @@ func _draw():
 	for i in range(count):
 		var x = x_start + i * (car_w + 9.0)
 		var base = Color("#314653") if i == 0 else Data.CARRIAGES[car_list[i - 1]["id"]]["color"]
-		var title = "机车" if i == 0 else "%d号%s" % [i, Data.CARRIAGES[car_list[i - 1]["id"]]["name"]]
+		var title = "零号引擎" if i == 0 else "%d号%s" % [i, Data.CARRIAGES[car_list[i - 1]["id"]]["name"]]
 		var body = Rect2(x, y, car_w, body_h)
 		draw_rect(Rect2(x + 4, y + 4, car_w, body_h + 4), Color("#0d141a"))
 		draw_rect(body, Color("#26323a"))
