@@ -211,9 +211,10 @@ const MODULE_COSTS = {
 	"storage": {"credits": 14, "materials": {"battery": 1, "steel": 1}},
 }
 const CARRIAGES = {
-	"light": {"name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 16, "materials": {"steel": 2}},
-	"standard": {"name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 22, "materials": {"steel": 3, "polymer": 1}},
-	"heavy": {"name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 32, "materials": {"structure": 2, "steel": 2}},
+	"light": {"cargo": 45, "name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 16, "materials": {"steel": 2}},
+	"standard": {"cargo": 70, "name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 22, "materials": {"steel": 3, "polymer": 1}},
+	"heavy": {"cargo": 100, "name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 32, "materials": {"structure": 2, "steel": 2}},
+	"freight": {"cargo": 180, "name": "专用货运车厢", "size": Vector2i(4, 3), "color": Color("#c7a65d"), "credits": 30, "materials": {"steel": 4, "polymer": 2}},
 }
 const STATIONS = [
 	{"name": "红锈矿站", "faction": "轨道联盟", "kind": "矿业站", "raw": ["iron_ore", "coal", "scrap"], "demand": ["repair", "structure", "insulation"], "bias": 0, "desc": "旧矿站在解冻窗口开放矿坑。"},
