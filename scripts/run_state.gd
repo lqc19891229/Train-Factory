@@ -2,10 +2,11 @@ extends RefCounted
 const Data = preload("res://scripts/game_data.gd")
 const Weather = preload("res://scripts/weather.gd")
 const BASE_POWER_CAPACITY = 80
-const MAX_LEGS = 8
+const WorldMap = preload("res://scripts/world_map.gd")
+const MAX_LEGS = 12
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v06.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v07.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -36,6 +37,9 @@ var persist_archive = true
 var origin_id = "standard"
 var archive_path = ARCHIVE_PATH
 var visited: Array[String] = []
+var world = WorldMap.new()
+var world_stations = {}
+var travel_schedule: Array = []
 var clock = 0
 var wetness = 0
 var icing = 0
@@ -61,7 +65,7 @@ func stage_name() -> String:
 	return "重建"
 
 func final_station() -> bool:
-	return phase == "station" and legs == MAX_LEGS
+	return phase == "station" and station.get("id") == "goal"
 
 func can_rebuild() -> bool:
 	return final_station() and missing_materials(Data.REBUILD_NEEDS).is_empty()
@@ -103,7 +107,8 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	next_car_uid = 1
 	next_module_uid = 1
 	routes.clear()
-	destination.clear()
+	destination = {}
+	travel_schedule.clear()
 	draft.clear()
 	unlocked_blueprints.clear()
 	unlocked_techs.clear()
@@ -115,10 +120,8 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	end_reason = ""
 	last_order = ""
 	log.clear()
-	station = make_station({"name": "零号铁路港", "faction": "轨道联盟", "kind": "起点", "raw": ["ice", "iron_ore", "coal", "wood", "scrap", "plastic_scrap"],
-		"bias": 4, "weather_offset": 0, "desc": "雨后骤冷摧毁旧城市；移动工业列车在天气窗口中连接聚落。"}, {})
-	for id in station["deposits"]:
-		station["deposits"][id] = 12
+	generate_world()
+	station = world_stations["start"]
 	visited.clear()
 	visited.append(station["name"])
 	var first_car = add_car("standard")
@@ -362,8 +365,6 @@ func build_module(id: String) -> int:
 
 func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 	var result = definition.duplicate(true)
-	if not result.has("weather_offset"):
-		result["weather_offset"] = rng.randi_range(0, 7)
 	var deposits = {}
 	for id in definition["raw"]:
 		deposits[id] = rng.randi_range(5, 10)
@@ -481,28 +482,63 @@ func power_capacity() -> int:
 			capacity += 20
 	return capacity
 
+func train_position() -> Vector2:
+	if phase == "travel" and distance > 0:
+		var pos: Vector2 = station["pos"]
+		return pos.lerp(destination["pos"], float(distance - remaining) / distance)
+	return station.get("pos", Vector2.ZERO)
+
 func current_weather() -> Dictionary:
-	return Weather.at(destination if phase == "travel" else station, clock)
+	if phase == "travel" and remaining < distance:
+		return travel_schedule[distance - remaining - 1]["weather"]
+	return Weather.at(station, clock)
 
 func next_weather() -> Dictionary:
-	return Weather.at(destination if phase == "travel" else station, clock + 1)
+	if phase == "travel" and remaining > 0:
+		return travel_schedule[distance - remaining]["weather"]
+	return Weather.at(station, clock + 1)
 
 func gather_rate() -> int:
 	return Weather.gather_yield(Weather.at(station, clock + 1))
 
-func forecast_route(index: int) -> Dictionary:
+func route_schedule(index: int) -> Array:
 	var route = routes[index]
+	var target = route["station"]
+	var ticks = int(route["ticks"])
+	var pos: Vector2 = station["pos"]
+	var schedule = []
+	for t in range(1, ticks + 1):
+		var fraction = float(t) / ticks
+		var bias = roundi(lerpf(float(station.get("bias", 0)), float(target.get("bias", 0)), fraction))
+		var weather = Weather.at_position(pos.lerp(target["pos"], fraction), clock + t, bias, world.front_offset)
+		schedule.append({"weather": weather, "cost": 2 if weather["phase"] in [4, 5] else 1})
+	return schedule
+
+func forecast_route(index: int) -> Dictionary:
 	var low = 999
 	var frozen = 0
+	var rain = 0
 	var phases: Array[String] = []
-	for tick in range(1, int(route["ticks"]) + 1):
-		var weather = Weather.at(route["station"], clock + tick)
+	var traction = 0
+	var schedule = route_schedule(index)
+	for step_data in schedule:
+		var weather = step_data["weather"]
 		low = mini(low, int(weather["outside"]))
-		if weather["freeze"]:
+		if weather["phase"] in [4, 5]:
 			frozen += 1
+		if weather["rain"]:
+			rain += 1
 		phases.append(weather["name"])
-	var ending = Weather.at(route["station"], clock + int(route["ticks"]))
-	return {"low": low, "frozen": frozen, "phases": phases, "arrival": ending["name"], "arrival_temp": ending["outside"]}
+		traction += int(step_data["cost"])
+	var ending = schedule.back()["weather"]
+	return {"low": low, "frozen": frozen, "rain": rain, "phases": phases, "arrival": ending["name"], "arrival_temp": ending["outside"], "traction": traction}
+
+func remaining_traction() -> int:
+	var total = 0
+	if phase == "travel":
+		for i in range(distance - remaining, distance):
+			total += int(travel_schedule[i]["cost"])
+	return total
 
 func deice():
 	if phase != "station" or stock("power") < 2 or (icing == 0 and wetness == 0):
@@ -555,7 +591,7 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 		status = "执行 %d 次 · 产出 %s\n用料：%s" % [completed, Data.amount_text(output), material_usage_text(recipe, uses)]
 	return {"count": completed, "uses": uses, "status": status}
 
-func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available: Dictionary) -> Dictionary:
+func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available: Dictionary, traction_cost: int = 1) -> Dictionary:
 	# The preview and actual tick use the same deterministic calculation. Only
 	# apply_tick writes back simulated stock, heat, exposure and worker health.
 	var exposure = Weather.exposure(weather, wetness, icing)
@@ -567,7 +603,7 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 	var industrial_energy = 0
 	var jobs = 0
 	if traveling:
-		available["power"] -= 1
+		available["power"] -= traction_cost
 	for car in cars:
 		var layers = 0
 		for module in modules_in_car(car["uid"]):
@@ -652,8 +688,8 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 		"wet": exposure["wet"], "ice": exposure["ice"], "health": clampi(health, 0, 100),
 		"generated": generated, "heated": heated, "jobs": jobs, "industry": industrial_energy}
 
-func apply_tick(weather: Dictionary, traveling: bool, reserve: int):
-	var outcome = simulate_tick(weather, traveling, reserve, inventory.duplicate())
+func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cost: int = 1):
+	var outcome = simulate_tick(weather, traveling, reserve, inventory.duplicate(), traction_cost)
 	inventory = outcome["stock"]
 	for car in cars:
 		car["temp"] = outcome["temps"][car["uid"]]
@@ -675,22 +711,18 @@ func advance_station():
 			record("停靠时钟 %d · %s %d°C · 电力 %d / 健康 %d" % [clock, weather["name"], weather["outside"], stock("power"), crew_health])
 
 func preview_production(uid: int) -> Dictionary:
-	if phase == "ended":
-		return {"count": 0, "uses": {}}
-	var region = destination if phase == "travel" else (routes[0]["station"] if not routes.is_empty() else station)
+	var empty = {"count": 0, "uses": {}}
+	if phase == "ended" or (phase == "station" and routes.is_empty()):
+		return empty
+	var schedule = travel_schedule if phase == "travel" else route_schedule(0)
+	var index = distance - remaining if phase == "travel" else 0
+	var total = remaining_traction() if phase == "travel" else route_cost(0)
 	var available = inventory.duplicate()
-	var reserve = maxi(0, remaining - 1)
-	if phase == "station":
-		var ticks = int(routes[0]["ticks"]) if not routes.is_empty() else 2
-		var overhead = int(routes[0].get("overhead", 0)) if not routes.is_empty() else 0
-		if int(available["power"]) < ticks + overhead:
-			return {"count": 0, "uses": {}}
-		available["power"] -= overhead
-		reserve = ticks - 1
-	if int(available["power"]) <= 0:
-		return {"count": 0, "uses": {}}
-	var outcome = simulate_tick(Weather.at(region, clock + 1), true, reserve, available)
-	return outcome["results"].get(uid, {"count": 0, "uses": {}})
+	if int(available["power"]) < total:
+		return empty
+	var cost = int(schedule[index]["cost"])
+	var outcome = simulate_tick(schedule[index]["weather"], true, total - cost, available, cost)
+	return outcome["results"].get(uid, empty)
 
 func material_usage_text(recipe: Dictionary, uses: Dictionary) -> String:
 	var plans = Data.material_plans(recipe)
@@ -727,83 +759,39 @@ func hire():
 	crew += 1
 	record("招募一名工人，当前工人 %d 名。" % crew)
 
-func available_goods() -> Array:
-	var goods: Array = []
-	# An unlocked reusable blueprint may be manufactured later, even if no
-	# installed instance exists. The forecast is reachability, not a guarantee.
-	var planned_ids: Array = unlocked_blueprints.duplicate()
-	var supply = {}
-	for id in Data.RAW:
-		supply[id] = true
-	for id in inventory:
-		if stock(id) > 0:
-			supply[id] = true
-			if Data.GOODS.has(id) and not goods.has(id):
-				goods.append(id)
-	for id in station.get("market", {}):
-		if int(station["market"][id]) > 0:
-			supply[id] = true
-	# Expand the obtainable material set through compatible recipes until stable.
-	var changed = true
-	while changed:
-		changed = false
-		for car_id in planned_ids:
-			for recipe in Data.MODULES[car_id]["recipes"]:
-				var reachable = false
-				for material_plan in Data.material_plans(recipe):
-					var ingredients_reachable = true
-					for id in material_plan["input"]:
-						if not supply.has(id):
-							ingredients_reachable = false
-							break
-					if ingredients_reachable:
-						reachable = true
-						break
-				if not reachable:
-					continue
-				for id in recipe["output"]:
-					if not supply.has(id):
-						supply[id] = true
-						changed = true
-					if Data.GOODS.has(id) and not goods.has(id):
-						goods.append(id)
-	return goods
-
-func make_order(item: String, long_route: bool) -> Dictionary:
-	var amount = 2 if long_route else 1
-	if legs >= 3 and not Data.ADVANCED_GOODS.has(item):
-		amount += 1
-	return {"item": item, "qty": amount, "pay": int(Data.ITEMS[item]["price"]) * amount + (25 if long_route else 16), "rep": 2}
+func generate_world():
+	world.generate(rng, Data.STATIONS)
+	world_stations.clear()
+	for id in world.nodes:
+		var node = world.nodes[id]
+		var definition: Dictionary
+		var order = {}
+		if id == "start":
+			definition = {"name": "零号铁路港", "faction": "轨道联盟", "kind": "起点", "raw": ["ice", "iron_ore", "coal", "wood", "scrap", "plastic_scrap"], "bias": 4, "desc": "移动工业列车在天气窗口中连接聚落。"}
+		elif id == "goal":
+			definition = {"name": "新生铁路枢纽", "faction": "轨道联盟", "kind": "区域终点", "raw": ["scrap", "iron_ore", "ice"], "demand": ["structure", "insulation", "repair"], "bias": 8, "desc": "提供结构件、保温与维修物资，恢复区域铁路生命线。"}
+		else:
+			definition = Data.STATIONS[node["template"]].duplicate(true)
+			definition["name"] += " · " + id
+			var preferred = ["structure", "insulation", "repair"] if node["pos"].x <= 2 else definition["demand"]
+			var item = preferred[rng.randi_range(0, preferred.size() - 1)]
+			var amount = 1 if node["pos"].x <= 2 else 2
+			order = {"item": item, "qty": amount, "pay": int(Data.ITEMS[item]["price"]) * amount + 20, "rep": 2}
+		definition.merge(node, true)
+		world_stations[id] = make_station(definition, order)
+	for id in world_stations["start"]["deposits"]:
+		world_stations["start"]["deposits"][id] = 12
 
 func generate_routes():
 	routes.clear()
 	if legs >= MAX_LEGS or phase != "station" or initial_draft:
 		return
-	if legs == MAX_LEGS - 1:
-		var terminal = {"name": "新生铁路枢纽", "faction": "轨道联盟", "kind": "区域终点", "raw": ["scrap", "iron_ore", "ice"],
-			"demand": ["structure", "insulation", "repair"], "bias": 8, "desc": "提供结构件、保温与维修物资，恢复区域铁路生命线。"}
-		routes.append({"station": make_station(terminal, make_order("structure", false)), "ticks": 4, "overhead": 0, "label": "最终重建线路"})
-		return
-	var choices: Array = []
-	for def in Data.STATIONS:
-		if def["name"] != station["name"]:
-			choices.append(def)
-	var available = available_goods()
-	if available.is_empty():
-		available = ["structure", "insulation", "repair"]
-	for i in range(3):
-		var target = choices.pop_at(rng.randi_range(0, choices.size() - 1))
-		var preferred: Array = []
-		for id in target["demand"]:
-			if available.has(id):
-				preferred.append(id)
-		if preferred.is_empty():
-			preferred = available.duplicate()
-		var item = preferred[rng.randi_range(0, preferred.size() - 1)]
-		var route_label = ["短程线路", "常规线路", "长途绕行"][i]
-		var ticks = [2, 3, 5][i]
-		routes.append({"station": make_station(target, make_order(item, i == 2)), "ticks": ticks,
-			"overhead": 2 if i == 2 else 0, "label": route_label})
+	for link in world.adjacent(station["id"]):
+		var target = world_stations[link["id"]]
+		var delta = target["pos"].x - station["pos"].x
+		var route_label = "前进线路" if delta > 0 else ("绕行线路" if delta == 0 else "返回线路")
+		routes.append({"station": target, "ticks": link["ticks"], "overhead": 0, "label": route_label})
+	routes.sort_custom(func(a, b): return a["station"]["pos"].x > b["station"]["pos"].x)
 
 func buy_price(id: String) -> int:
 	if id == "power":
@@ -820,6 +808,14 @@ func sell_price(id: String) -> int:
 	var order = station.get("order", {})
 	if not order.is_empty() and order["item"] == id and not station.get("order_done", false):
 		base += 3
+	var weather = current_weather()
+	if id in ["coal", "wood", "refined_fuel", "fuel_pack", "ration", "medkit", "insulation"]:
+		if weather["phase"] in [4, 5]:
+			base += 3
+		elif weather["phase"] in [1, 2, 3]:
+			base += 1
+	elif weather["thaw"] and id in ["scrap", "ewaste", "cell"]:
+		base = maxi(1, base - 1)
 	return base
 
 func buy(id: String, qty: int):
@@ -862,7 +858,7 @@ func fulfill():
 		make_draft()
 
 func route_cost(index: int) -> int:
-	return int(routes[index]["ticks"]) + int(routes[index].get("overhead", 0))
+	return int(forecast_route(index)["traction"])
 
 func can_depart(index: int) -> bool:
 	return phase == "station" and not initial_draft and draft.is_empty() and legs < MAX_LEGS and index >= 0 and index < routes.size() and stock("power") >= route_cost(index)
@@ -871,8 +867,8 @@ func depart(index: int):
 	if not can_depart(index):
 		return
 	var route = routes[index]
+	travel_schedule = route_schedule(index)
 	destination = route["station"]
-	change_stock("power", -int(route.get("overhead", 0)))
 	distance = int(route["ticks"])
 	remaining = distance
 	phase = "travel"
@@ -881,10 +877,11 @@ func depart(index: int):
 func step():
 	if phase != "travel":
 		return
-	if stock("power") <= 0:
+	var cost = int(travel_schedule[distance - remaining]["cost"])
+	if stock("power") < cost:
 		end(false, "牵引电力耗尽，列车停在荒野。")
 		return
-	apply_tick(Weather.at(destination, clock + 1), true, maxi(0, remaining - 1))
+	apply_tick(next_weather(), true, remaining_traction() - cost, cost)
 	remaining -= 1
 	if phase == "ended":
 		return
@@ -904,8 +901,10 @@ func arrive():
 	phase = "station"
 	record("抵达 %s。可补给、采集、交易与交付订单。" % station["name"])
 	generate_routes()
-	if legs >= MAX_LEGS:
+	if final_station():
 		record("抵达区域枢纽：交付最终重建清单才能获胜。")
+	elif legs >= MAX_LEGS:
+		end(false, "远征航段预算已耗尽，尚未抵达重建枢纽。")
 
 func run_to_station():
 	# The bound prevents an accidental loop if the phase changes.

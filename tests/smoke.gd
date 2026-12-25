@@ -61,25 +61,126 @@ func catalog_test():
 			check(all.has(id), "catalog partition")
 
 func weather_test():
-	var region = {"weather_offset": 0, "bias": 0}
+	var region = {"pos": Vector2(0, 1), "front_offset": 0, "bias": 0}
 	var wet = 0
 	var ice = 0
-	for t in range(1, 8):
+	var phases = []
+	for t in range(0, 18):
 		var w = Weather.at(region, t)
+		phases.append(w["phase"])
 		var state = Weather.exposure(w, wet, ice)
 		wet = state["wet"]
 		ice = state["ice"]
-		if t == 2:
-			check(wet == 4 and ice == 0, "rain wets carriage")
-		if t == 3:
-			check(wet == 0 and ice >= 5, "freeze after rain")
-		if t == 5:
-			check(Weather.gather_yield(w) == 1 and ice == 6, "ice tide restricts collection")
-		if t == 7:
-			check(ice == 2, "thaw reduces icing")
-	check(Weather.at(region, 8)["phase"] == 0, "cycle loops")
-	check(Weather.at({"weather_offset": 3}, 0)["phase"] == 3, "regional phase offset")
+		if w["phase"] == 2:
+			check(wet >= 2, "rain wets carriage")
+		if w["phase"] == 3:
+			check(wet == 0 and ice >= 3, "freeze follows rain")
+		if w["phase"] in [4, 5]:
+			check(Weather.gather_yield(w) == 1 and ice >= 4, "ice tide restricts collection")
+	for expected in [1, 2, 3, 4, 5, 6, 7]:
+		check(phases.has(expected), "weather stage " + str(expected))
+		if expected > 1:
+			check(phases.find(expected) > phases.find(expected - 1), "weather stages ordered")
+	check(Weather.at(region, 17)["phase"] == 0, "region eventually clears")
+	check(Weather.at(region, 6)["rain"] and not Weather.at_position(Vector2(6, 1), 6)["rain"], "front moves across map")
 	check(Weather.lose_heat(18, -55, 1, 0) > Weather.lose_heat(18, -55, 0, 0), "insulation reduces heat loss")
+
+func world_test():
+	var game = new_game(36)
+	var other = new_game(36)
+	check(game.world.nodes.size() == 17 and game.world.edges == other.world.edges and game.world_stations == other.world_stations, "seeded persistent network")
+	for id in game.world.nodes:
+		check(game.world.hops_to_goal(id) <= 6, "connected " + id)
+		for link in game.world.adjacent(id):
+			var reciprocal = false
+			for back in game.world.adjacent(link["id"]):
+				if back["id"] == id and back["ticks"] == link["ticks"]:
+					reciprocal = true
+			check(reciprocal, "bidirectional track")
+	game.choose_blueprint(game.draft[0])
+	game.collect("scrap")
+	game.buy("wood", 1)
+	var starting_station = game.station.duplicate(true)
+	var fixed_edges = game.world.edges.duplicate(true)
+	var fixed_routes = game.routes.duplicate(true)
+	var forecast_before = game.forecast_route(0)
+	var changed = false
+	for _i in range(6):
+		game.wait_station()
+		changed = changed or game.forecast_route(0) != forecast_before
+	check(changed and game.world.edges == fixed_edges and game.routes == fixed_routes, "waiting changes weather, not network")
+	game.inventory["power"] = 80
+	var forecast = game.route_schedule(0)
+	var start_clock = game.clock
+	var target = game.routes[0]["station"]["id"]
+	game.depart(0)
+	for i in range(forecast.size()):
+		check(game.next_weather() == forecast[i]["weather"], "forecast matches next weather")
+		game.step()
+		check(game.current_weather() == forecast[i]["weather"] and game.clock == start_clock + i + 1, "route weather matches actual tick")
+	check(game.station["id"] == target, "arrived expected node")
+	# Mark and revisit a fulfilled contract and partially exhausted station.
+	var order = game.station["order"]
+	game.inventory[order["item"]] = order["qty"]
+	game.fulfill()
+	if not game.draft.is_empty():
+		game.choose_blueprint(game.draft[0])
+	game.collect(game.station["deposits"].keys()[0])
+	var saved_target = game.station.duplicate(true)
+	var back_idx = -1
+	for i in range(game.routes.size()):
+		if game.routes[i]["station"]["id"] == "start":
+			back_idx = i
+	check(back_idx >= 0, "backtrack available")
+	game.inventory["power"] = 80
+	game.depart(back_idx)
+	game.run_to_station()
+	check(game.station == starting_station, "start stock and deposits retained")
+	var return_idx = -1
+	for i in range(game.routes.size()):
+		if game.routes[i]["station"]["id"] == target:
+			return_idx = i
+	game.inventory["power"] = 80
+	game.depart(return_idx)
+	game.run_to_station()
+	check(game.station == saved_target and game.station["order_done"], "revisit preserves fulfillment and stock")
+
+func frozen_route_test():
+	var game = new_game(2026)
+	game.choose_blueprint(game.draft[0])
+	var route_idx = -1
+	for _t in range(Weather.CYCLE):
+		for i in range(game.routes.size()):
+			if game.forecast_route(i)["frozen"] > 0:
+				route_idx = i
+				break
+		if route_idx >= 0:
+			break
+		game.clock += 1
+	check(route_idx >= 0, "ice crossing possible")
+	if route_idx < 0:
+		return
+	var forecast = game.forecast_route(route_idx)
+	check(forecast["traction"] == game.routes[route_idx]["ticks"] + forecast["frozen"], "ice doubles traction per frozen tick")
+	var saved_clock = game.clock
+	game.clock = 0
+	var base = game.sell_price("coal")
+	for t in range(Weather.CYCLE):
+		game.clock = t
+		if game.current_weather()["phase"] == 4:
+			break
+	check(game.sell_price("coal") == base + 3 and game.buy_price("coal") > game.sell_price("coal"), "weather-sensitive fuel price")
+	game.clock = saved_clock
+	game.set_enabled(module_uid(game, "generator"), false)
+	game.inventory["power"] = forecast["traction"] - 1
+	check(not game.can_depart(route_idx), "insufficient traction prevents departure")
+	game.inventory["power"] += 1
+	game.depart(route_idx)
+	while game.phase == "travel":
+		game.step()
+		if game.phase == "travel":
+			check(game.stock("power") == game.remaining_traction(), "ice traction reserve retained")
+	check(game.phase == "station" and game.stock("power") == 0, "ice crossing exact traction cost")
 
 func mechanics_test():
 	var game = new_game(36)
@@ -89,17 +190,18 @@ func mechanics_test():
 	check(game.routes.size() == 3 and game.can_depart(0), "three routes")
 	var target = game.routes[0]["station"]
 	var forecast = game.forecast_route(0)
+	var forecast_schedule = game.route_schedule(0)
 	var low = 999
-	for step in range(1, int(game.routes[0]["ticks"]) + 1):
-		low = mini(low, int(Weather.at(target, game.clock + step)["outside"]))
-	check(low == forecast["low"], "route forecast matches real timeline")
+	for step_data in forecast_schedule:
+		low = mini(low, int(step_data["weather"]["outside"]))
+	check(low == forecast["low"] and forecast["traction"] == game.route_cost(0), "route forecast matches actual schedule")
 	var before_clock = game.clock
 	var before_coal = game.stock("coal")
 	var before_steel = game.stock("steel")
 	game.collect("coal")
 	check(game.clock == before_clock + 1 and game.stock("coal") >= before_coal + 1, "station gather advances weather")
 	check(game.stock("steel") == before_steel, "no industrial manufacturing while stopped")
-	check(game.routes[0]["station"]["weather_offset"] == target["weather_offset"], "no forecast reroll")
+	check(game.routes[0]["station"]["id"] == target["id"], "no forecast reroll")
 	# Passive utility construction, placement, and capacity clipping in fixture.
 	game.unlocked_blueprints.append("storage")
 	game.inventory["battery"] = 1
@@ -122,7 +224,7 @@ func mechanics_test():
 	var assembly = module_uid(game, "assembly")
 	check(game.preview_production(assembly)["count"] == 0, "forecast protects traction")
 	game.step()
-	check(game.stock("power") == game.remaining and game.last_tick["heated"] == 0, "heat cannot consume traction reserve")
+	check(game.stock("power") == game.remaining_traction() and game.last_tick["heated"] == 0, "heat cannot consume traction reserve")
 	game.run_to_station()
 	check(game.phase == "station" and game.stock("power") == 0, "safe arrival with no generator")
 
@@ -210,6 +312,8 @@ func run_test(seed_value: int):
 	var products = ["structure", "insulation", "repair"]
 	var delivered = 0
 	for leg in range(State.MAX_LEGS):
+		if game.final_station():
+			break
 		check(game.phase == "station", "station leg %d seed %d" % [leg, seed_value])
 		if game.phase != "station":
 			break
@@ -221,18 +325,26 @@ func run_test(seed_value: int):
 			if game.stock(id) < int(Data.REBUILD_NEEDS[id]):
 				target = id
 				break
-		var route_index = 0
-		if target != "":
-			for i in range(game.routes.size()):
-				if game.routes[i]["station"]["order"]["item"] == target:
-					route_index = i
-					break
-		else:
-			for i in range(game.routes.size()):
-				if products.has(game.routes[i]["station"]["order"]["item"]):
-					route_index = i
-					break
-			var possible = str(game.routes[route_index]["station"]["order"]["item"])
+		var route_index = -1
+		var best_score = -999
+		for i in range(game.routes.size()):
+			var route = game.routes[i]
+			if route["station"]["pos"].x <= game.station["pos"].x:
+				continue
+			var order_item = route["station"]["order"].get("item", "")
+			var score = -game.forecast_route(i)["frozen"] * 2 + int(route["ticks"])
+			if target != "" and order_item == target:
+				score += 8
+			elif target == "" and products.has(order_item):
+				score += 8
+			if score > best_score:
+				best_score = score
+				route_index = i
+		check(route_index >= 0, "forward route exists")
+		if route_index < 0:
+			break
+		if target == "":
+			var possible = str(game.routes[route_index]["station"]["order"].get("item", "structure"))
 			target = possible if products.has(possible) else "structure"
 		buy_to(game, "steel", 4)
 		buy_to(game, "polymer", 3)
@@ -248,8 +360,8 @@ func run_test(seed_value: int):
 		if game.phase != "station":
 			break
 		var station_order = game.station["order"]
-		var item = station_order["item"]
-		if game.stock(item) >= int(station_order["qty"]) + int(Data.REBUILD_NEEDS.get(item, 0)):
+		var item = station_order.get("item", "")
+		if not station_order.is_empty() and game.stock(item) >= int(station_order["qty"]) + int(Data.REBUILD_NEEDS.get(item, 0)):
 			game.fulfill()
 			delivered += 1
 	check(game.can_rebuild(), "manifest ready seed %d: %s" % [seed_value, str(game.missing_materials(Data.REBUILD_NEEDS))])
@@ -259,7 +371,7 @@ func run_test(seed_value: int):
 	print("seed ", seed_value, " legs=", game.legs, " orders=", delivered, " health=", game.crew_health, " credits=", game.credits, " result=", game.last_order)
 
 func archive_test():
-	var path = "user://tf06_test_%d.cfg" % Time.get_ticks_usec()
+	var path = "user://tf07_test_%d.cfg" % Time.get_ticks_usec()
 	var game = State.new(path)
 	game.start(2)
 	game.end(true, "test")
@@ -272,6 +384,8 @@ func archive_test():
 func _initialize():
 	catalog_test()
 	weather_test()
+	world_test()
+	frozen_route_test()
 	mechanics_test()
 	heat_and_alternatives()
 	archive_test()
