@@ -10,8 +10,10 @@ var hover_uid: int = -1
 var hover_cell = Vector2i(-1, -1)
 var drag_offset = Vector2i.ZERO
 var ui_font: Font
+var underground = false
 
-func setup(state, vehicle_uid: int, selection: int, font: Font):
+func setup(state, vehicle_uid: int, selection: int, font: Font, room: bool = false):
+	underground = room
 	game = state
 	car_uid = vehicle_uid
 	selected_uid = selection
@@ -65,8 +67,11 @@ func _draw():
 	draw_rect(area.grow(7), Color("#71878a"), false, 2)
 	draw_rect(area.grow(2), Color("#1b272b"))
 	# Couplers and steel side rails emphasize the hull, not a generic inventory grid.
-	for x in [area.position.x - 11, area.end.x + 2]:
-		draw_rect(Rect2(x, area.get_center().y - 14, 9, 28), Color("#899394"))
+	if not underground:
+		for x in [area.position.x - 11, area.end.x + 2]:
+			draw_rect(Rect2(x, area.get_center().y - 14, 9, 28), Color("#899394"))
+	else:
+		draw_rect(area.grow(8), Color("#907955"), false, 4)
 	for y in [area.position.y - 5, area.end.y + 2]:
 		draw_line(Vector2(area.position.x + 2, y), Vector2(area.end.x - 2, y), Color("#95aaa6"), 2.0)
 	for x in range(dim.x):
