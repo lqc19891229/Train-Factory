@@ -6,15 +6,16 @@ const Logistics = preload("res://scripts/logistics.gd")
 const Data = preload("res://scripts/game_data.gd")
 const Weather = preload("res://scripts/weather.gd")
 const BASE_POWER_CAPACITY = 80
+const EngineCore = preload("res://scripts/perpetual_engine.gd")
 const WorldMap = preload("res://scripts/world_map.gd")
 const CityEconomy = preload("res://scripts/city_economy.gd")
 const Planner = preload("res://scripts/production_planner.gd")
 const Queue = preload("res://scripts/production_queue.gd")
 const Outpost = preload("res://scripts/outpost.gd")
-const SAVE_PATH = "user://train_factory_v12_campaign.save"
+const SAVE_PATH = "user://train_factory_v13_campaign.save"
 const MAX_CARS = 7
 const MAX_CREW = 10
-const ARCHIVE_PATH = "user://train_factory_archive_v12.cfg"
+const ARCHIVE_PATH = "user://train_factory_archive_v13.cfg"
 var rng = RandomNumberGenerator.new()
 var inventory = {}
 var cars: Array = []
@@ -60,6 +61,9 @@ var trade_delivered = 0
 var shipments: Array = []
 var next_shipment_id = 1
 var research_project: Dictionary = {}
+var engine_mode = "normal"
+var heat_budget = 2
+var industry_limit = 12
 
 
 func _init(file_path: String = ARCHIVE_PATH):
@@ -100,6 +104,9 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	shipments.clear()
 	next_shipment_id = 1
 	research_project.clear()
+	engine_mode = "normal"
+	heat_budget = 2
+	industry_limit = EngineCore.BASE_OUTPUT
 	trade_delivered = 0
 	clock = 0
 	wetness = 0
@@ -136,9 +143,7 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	var second_car = add_car("standard")
 	for id in Data.STARTERS:
 		unlocked_blueprints.append(id)
-	var uid = add_module("generator")
-	place_module(uid, first_car, Vector2i(0, 0))
-	uid = add_module("material")
+	var uid = add_module("material")
 	place_module(uid, first_car, Vector2i(2, 0))
 	uid = add_module("chemical")
 	place_module(uid, first_car, Vector2i(4, 0))
@@ -159,7 +164,7 @@ func start(seed_override: int = -1, origin: String = "standard"):
 		credits -= 15
 	initial_draft = false
 	generate_routes()
-	record("曙光联邦首府 · 经营开始。城邦独立发展，玩家可贸易、运输建设物资、推动各地发展和首府科研。")
+	record("曙光联邦首府 · 零号永动引擎启动。唯一不依赖燃料的移动工业核心，承担城邦重建与运输。")
 
 func record(message: String):
 	log.push_front(message)
@@ -308,6 +313,8 @@ func module_at(car_uid: int, cell: Vector2i) -> int:
 func can_place(uid: int, car_uid: int, pos: Vector2i, rotated: bool) -> bool:
 	if phase != "station" or not modules.has(uid) or car_index(car_uid) < 0:
 		return false
+	if role(uid) == "generator":
+		return false
 	var dim = module_size(uid, rotated)
 	var bounds = Rect2i(Vector2i.ZERO, car_size(car_uid))
 	var rect = Rect2i(pos, dim)
@@ -416,7 +423,7 @@ func can_research(id: String) -> bool:
 	if int(station["development"]) < research_required_level(id):
 		return false
 	if Data.TECHS.has(id):
-		if rep < 2 or unlocked_techs.has(id) or not unlocked_blueprints.has(Data.TECHS[id]["module"]):
+		if rep < 2 or unlocked_techs.has(id) or (Data.TECHS[id]["module"] != "locomotive" and not unlocked_blueprints.has(Data.TECHS[id]["module"])):
 			return false
 	elif not Data.MODULES.has(id) or unlocked_blueprints.has(id):
 		return false
@@ -477,7 +484,7 @@ func build_car(id: String) -> int:
 	return uid
 
 func can_build_module(id: String) -> bool:
-	return phase == "station" and Data.MODULE_COSTS.has(id) and unlocked_blueprints.has(id) and build_shortfall(Data.MODULE_COSTS[id]).is_empty()
+	return phase == "station" and id != "generator" and Data.MODULE_COSTS.has(id) and unlocked_blueprints.has(id) and build_shortfall(Data.MODULE_COSTS[id]).is_empty()
 
 func build_module(id: String) -> int:
 	if not can_build_module(id):
@@ -492,7 +499,7 @@ func make_station(definition: Dictionary, order: Dictionary) -> Dictionary:
 	var deposits = {}
 	for id in definition["raw"]:
 		deposits[id] = rng.randi_range(5, 10)
-	var market = {"power": 100 if definition.get("kind") == "能源站" else 65}
+	var market = {"power": 18 if definition.get("kind") == "能源站" else 8}
 	for id in Data.RAW:
 		market[id] = rng.randi_range(4, 8) if deposits.has(id) else rng.randi_range(0, 2)
 	for id in Data.MATERIALS:
@@ -612,6 +619,30 @@ func set_enabled(uid: int, enabled: bool):
 	if phase != "ended" and modules.has(uid) and modules[uid]["car_uid"] != -1 and role(uid) in ["heater", "generator"]:
 		modules[uid]["enabled"] = enabled
 
+func engine_output() -> int:
+	return EngineCore.output(unlocked_techs)
+
+func traction_draw() -> int:
+	return EngineCore.traction(engine_mode, unlocked_techs)
+
+func route_duration(index: int) -> int:
+	return EngineCore.duration(engine_mode, int(routes[index]["ticks"]))
+
+func set_engine_mode(mode: String) -> bool:
+	if phase != "station" or not EngineCore.MODES.has(mode):
+		return false
+	engine_mode = mode
+	record("零号引擎：%s模式，路线预报已更新。" % EngineCore.MODES[mode]["name"])
+	return true
+
+func adjust_heat_budget(delta: int):
+	if phase != "ended":
+		heat_budget = clampi(heat_budget + delta, 0, engine_output())
+
+func adjust_industry_limit(delta: int):
+	if phase != "ended":
+		industry_limit = clampi(industry_limit + delta, 0, engine_output())
+
 func power_capacity() -> int:
 	var capacity = BASE_POWER_CAPACITY
 	for uid in modules:
@@ -648,7 +679,7 @@ func gather_rate() -> int:
 func route_schedule(index: int, departure_tick: int = -1) -> Array:
 	var route = routes[index]
 	var target = route["station"]
-	var ticks = int(route["ticks"])
+	var ticks = route_duration(index)
 	var pos: Vector2 = station["pos"]
 	var schedule = []
 	var departure = clock if departure_tick < 0 else departure_tick
@@ -664,10 +695,11 @@ func route_schedule(index: int, departure_tick: int = -1) -> Array:
 				impact = departure_weather
 				impact_pos = pos
 		# Subdivide a travel tick to avoid skipping a narrow lethal corridor.
-		for sub in range(1, 9):
+		var samples = maxi(8, ceili(8.0 * float(route["ticks"]) / ticks))
+		for sub in range(1, samples + 1):
 			if not impact.is_empty():
 				break
-			var sub_fraction = (float(t - 1) + float(sub) / 8.0) / ticks
+			var sub_fraction = (float(t - 1) + float(sub) / samples) / ticks
 			var sample = pos.lerp(target["pos"], sub_fraction)
 			var sample_bias = roundi(lerpf(float(station.get("bias", 0)), float(target.get("bias", 0)), sub_fraction))
 			var sample_weather = Weather.at_position(sample, departure + t, sample_bias, world.front_offset)
@@ -675,7 +707,7 @@ func route_schedule(index: int, departure_tick: int = -1) -> Array:
 				impact = sample_weather
 				impact_pos = sample
 				break
-		schedule.append({"weather": weather, "cost": 1, "impact": impact, "impact_pos": impact_pos})
+		schedule.append({"weather": weather, "cost": traction_draw(), "impact": impact, "impact_pos": impact_pos})
 	return schedule
 
 func forecast_route(index: int, departure_tick: int = -1) -> Dictionary:
@@ -760,7 +792,7 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 	for _worker in range(max_jobs):
 		var plan_index = _execute_recipe_once(recipe, plans, int(module["material_mode"]), available, reserve)
 		if plan_index < 0:
-			status = "缺少原料" if plan_index == -1 else ("电力不足 · 保留牵引" if plan_index == -2 else ("储电容量不足 · 停止发电" if plan_index == -3 else "货舱已满 · 暂停生产"))
+			status = "缺少原料" if plan_index == -1 else ("功率预算或电力不足" if plan_index == -2 else ("储电容量不足 · 停止发电" if plan_index == -3 else "货舱已满 · 暂停生产"))
 			break
 		uses[plan_index] = int(uses.get(plan_index, 0)) + 1
 		completed += 1
@@ -771,39 +803,27 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 		status = "执行 %d 次 · 产出 %s\n用料：%s" % [completed, Data.amount_text(output), material_usage_text(recipe, uses)]
 	return {"count": completed, "uses": uses, "status": status}
 
-func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available: Dictionary, traction_cost: int = 1) -> Dictionary:
+func simulate_tick(weather: Dictionary, traveling: bool, _reserve: int, available: Dictionary, traction_cost: int = -1) -> Dictionary:
 	# The preview and actual tick use the same deterministic calculation. Only
 	# apply_tick writes back simulated stock, heat, exposure and worker health.
 	var exposure = Weather.exposure(weather, wetness, icing)
 	var temps = {}
 	var results = {}
 	var order = production_order()
-	var generated = 0
+	var output = engine_output()
+	var initial_power = int(available["power"])
+	var traction = (traction_draw() if traction_cost < 0 else traction_cost) if traveling else 0
+	available["power"] += output - traction
 	var heated = 0
 	var industrial_energy = 0
 	var jobs = 0
-	if traveling:
-		available["power"] -= traction_cost
 	for car in cars:
 		var layers = 0
 		for module in modules_in_car(car["uid"]):
 			if role(module["uid"]) == "insulation":
 				layers += 1
 		temps[car["uid"]] = Weather.lose_heat(float(car["temp"]), float(weather["outside"]), layers, exposure["ice"])
-	# Generator first: finite stock is consumed and both charge and heat are produced.
-	for uid in order:
-		if role(uid) != "generator":
-			continue
-		var module = modules[uid]
-		if not module["enabled"]:
-			results[uid] = {"count": 0, "uses": {}, "status": "发电机已关闭"}
-			continue
-		var result = run_jobs(uid, available, reserve, int(module["workers"]))
-		results[uid] = result
-		var recipe = recipe_for(uid)
-		generated += int(result["count"]) * int(recipe["output"].get("power", 0))
-		temps[module["car_uid"]] = minf(24.0, float(temps[module["car_uid"]]) + float(recipe.get("heat", 0)) * int(result["count"]))
-	# Heater priority follows carriage order. Traction reserve is never consumed.
+	# The core supplies traction first, then heating; unused heat allocation can be used by industry.
 	for uid in order:
 		var module = modules[uid]
 		var car_uid = module["car_uid"]
@@ -814,14 +834,14 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 				if not module["enabled"]:
 					status = "供暖已关闭"
 				elif float(temps[car_uid]) < 12.0:
-					if int(available["power"]) - reserve >= 1:
+					if heated < mini(heat_budget, output - traction):
 						available["power"] -= 1
 						temps[car_uid] = minf(22.0, float(temps[car_uid]) + 20.0)
 						heated += 1
 						count = 1
 						status = "供暖中 · 消耗1电力"
 					else:
-						status = "供暖暂停 · 保留牵引电力"
+						status = "供暖暂停 · 功率预算不足"
 				results[uid] = {"count": count, "uses": {}, "status": status}
 			"insulation":
 				results[uid] = {"count": 0, "uses": {}, "status": "被动保温 · 减少本车散热"}
@@ -845,7 +865,8 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 			continue
 		if temp < 0:
 			workers = mini(workers, 1)
-		var result = run_jobs(uid, available, reserve, workers)
+		var budget = maxi(0, mini(industry_limit, output - traction - heated) - industrial_energy)
+		var result = run_jobs(uid, available, maxi(0, int(available["power"]) - budget), workers)
 		results[uid] = result
 		jobs += int(result["count"])
 		industrial_energy += int(result["count"]) * int(recipe_for(uid)["energy"])
@@ -866,9 +887,11 @@ func simulate_tick(weather: Dictionary, traveling: bool, reserve: int, available
 		health -= 2
 	elif coldest >= 10:
 		health += 1
+	var overflow = maxi(0, int(available["power"]) - power_capacity())
+	available["power"] = mini(int(available["power"]), power_capacity())
 	return {"stock": available, "temps": temps, "results": results, "weather": weather,
 		"wet": exposure["wet"], "ice": exposure["ice"], "health": clampi(health, 0, 100),
-		"generated": generated, "heated": heated, "jobs": jobs, "industry": industrial_energy}
+		"generated": output - overflow, "output": output, "traction": traction, "wasted": overflow, "buffer_delta": int(available["power"]) - initial_power, "heated": heated, "jobs": jobs, "industry": industrial_energy}
 
 func succumb_to_ice_rain(weather: Dictionary, pos: Vector2):
 	clock += 1
@@ -877,7 +900,7 @@ func succumb_to_ice_rain(weather: Dictionary, pos: Vector2):
 	crew_health = 0
 	end(false, "列车未能及时撤出冰雨禁区，本次经营终止。")
 
-func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cost: int = 1):
+func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cost: int = -1):
 	if weather.get("fatal", false):
 		succumb_to_ice_rain(weather, train_position())
 		return
@@ -894,7 +917,9 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 	wetness = outcome["wet"]
 	icing = outcome["ice"]
 	crew_health = outcome["health"]
-	last_tick = {"generated": outcome["generated"], "heated": outcome["heated"], "jobs": outcome["jobs"], "industry": outcome["industry"]}
+	last_tick = {}
+	for key in ["generated", "output", "traction", "wasted", "buffer_delta", "heated", "jobs", "industry"]:
+		last_tick[key] = outcome[key]
 	if crew_health <= 0:
 		end(false, "持续低温导致乘员状态耗尽，列车经营终止。")
 
@@ -919,14 +944,11 @@ func preview_production(uid: int) -> Dictionary:
 			return empty
 	var schedule = travel_schedule if phase == "travel" else route_schedule(route_index)
 	var index = distance - remaining if phase == "travel" else 0
-	var total = remaining_traction() if phase == "travel" else route_cost(route_index)
 	if not schedule[index]["impact"].is_empty():
 		return empty
 	var available = inventory.duplicate()
-	if int(available["power"]) < total:
-		return empty
 	var cost = int(schedule[index]["cost"])
-	var outcome = simulate_tick(schedule[index]["weather"], true, total - cost, available, cost)
+	var outcome = simulate_tick(schedule[index]["weather"], true, 0, available, cost)
 	return outcome["results"].get(uid, empty)
 
 func material_usage_text(recipe: Dictionary, uses: Dictionary) -> String:
@@ -1161,7 +1183,19 @@ func can_buy(id: String, qty: int) -> bool:
 	return phase == "station" and Data.ITEMS.has(id) and qty > 0 and int(station["market"].get(id, 0)) >= qty and credits >= trade_quote(id, qty, true) and (stock(id) + qty <= power_capacity() if id == "power" else qty <= cargo_free())
 
 func can_sell(id: String, qty: int) -> bool:
-	return phase == "station" and Data.ITEMS.has(id) and qty > 0 and stock(id) >= qty and int(station["market"].get(id, 0)) + qty <= (100 if id == "power" else CityEconomy.MARKET_LIMIT) and int(station["treasury"]) - CityEconomy.reserved(station) >= trade_quote(id, qty, false)
+	return phase == "station" and id != "power" and Data.ITEMS.has(id) and qty > 0 and stock(id) >= qty and int(station["market"].get(id, 0)) + qty <= (100 if id == "power" else CityEconomy.MARKET_LIMIT) and int(station["treasury"]) - CityEconomy.reserved(station) >= trade_quote(id, qty, false)
+
+func can_supply_city_power(qty: int) -> bool:
+	return phase == "station" and qty > 0 and stock("power") >= qty and int(station["market"]["power"]) + qty <= 100
+
+func supply_city_power(qty: int) -> bool:
+	if not can_supply_city_power(qty):
+		return false
+	change_stock("power", -qty)
+	station["market"]["power"] += qty
+	station["power_received"] = int(station.get("power_received", 0)) + qty
+	record("向 %s 的地下电网供给 %d 电力，无交易收入。" % [station["name"], qty])
+	return true
 
 func buy(id: String, qty: int):
 	if not can_buy(id, qty):
@@ -1253,7 +1287,7 @@ func route_cost(index: int) -> int:
 	return int(forecast_route(index)["traction"])
 
 func can_depart(index: int) -> bool:
-	return phase == "station" and index >= 0 and index < routes.size() and stock("power") >= route_cost(index) and forecast_route(index)["safe"]
+	return phase == "station" and index >= 0 and index < routes.size() and traction_draw() <= engine_output() and forecast_route(index)["safe"]
 
 func depart(index: int):
 	if not can_depart(index):
@@ -1261,7 +1295,7 @@ func depart(index: int):
 	var route = routes[index]
 	travel_schedule = route_schedule(index)
 	destination = route["station"]
-	distance = int(route["ticks"])
+	distance = travel_schedule.size()
 	remaining = distance
 	phase = "travel"
 	for base in outposts.values():
@@ -1276,10 +1310,10 @@ func step():
 	if not step_data["impact"].is_empty():
 		succumb_to_ice_rain(step_data["impact"], step_data["impact_pos"])
 		return
-	if stock("power") < cost:
-		end(false, "牵引电力耗尽，列车停在荒野。经营终止。")
+	if cost > engine_output():
+		end(false, "牵引功率超过引擎极限，经营终止。")
 		return
-	apply_tick(next_weather(), true, remaining_traction() - cost, cost)
+	apply_tick(next_weather(), true, 0, cost)
 	remaining -= 1
 	if phase == "ended":
 		return
@@ -1308,13 +1342,13 @@ func run_to_station():
 			break
 		step()
 
-const SAVE_FIELDS = ["inventory", "cars", "modules", "next_car_uid", "next_module_uid", "credits", "crew", "rep", "legs", "unlocked_blueprints", "unlocked_techs", "gather_left", "extra_gather", "clock", "wetness", "icing", "crew_health", "last_tick", "visited", "origin_id", "trade_delivered", "last_order", "shipments", "next_shipment_id", "research_project"]
+const SAVE_FIELDS = ["inventory", "cars", "modules", "next_car_uid", "next_module_uid", "credits", "crew", "rep", "legs", "unlocked_blueprints", "unlocked_techs", "gather_left", "extra_gather", "clock", "wetness", "icing", "crew_health", "last_tick", "visited", "origin_id", "trade_delivered", "last_order", "shipments", "next_shipment_id", "research_project", "engine_mode", "heat_budget", "industry_limit"]
 
 func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 12, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 13, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1331,14 +1365,14 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 
 func load_campaign(path: String = SAVE_PATH) -> bool:
 	if not FileAccess.file_exists(path):
-		record("没有 V0.12 经营存档。")
+		record("没有 V0.13 经营存档。")
 		return false
 	var file = FileAccess.open(path, FileAccess.READ)
 	if file == null:
 		return false
 	var data = file.get_var(false)
 	file.close()
-	if not data is Dictionary or data.get("version") != 12 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
+	if not data is Dictionary or data.get("version") != 13 or not data.get("cities") is Dictionary or not data["cities"].has(data.get("station_id", "")) or not data.get("nodes") is Dictionary or not data.get("edges") is Array or not data.get("bases") is Dictionary or not data.has("front_offset") or not data.has("rng_state"):
 		record("存档不兼容或已损坏。")
 		return false
 	for key in SAVE_FIELDS:
@@ -1372,7 +1406,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 	draft.clear()
 	initial_draft = false
 	generate_routes()
-	record("已读取 V0.12 经营存档。")
+	record("已读取 V0.13 经营存档。")
 	return true
 
 func end(success: bool, reason: String):
