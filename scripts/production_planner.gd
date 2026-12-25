@@ -163,6 +163,10 @@ static func plan_order(game, city_id: String, order: Dictionary, location: Strin
 		travel = remaining + distance(game.world, origin, location, game.engine_mode) + distance(game.world, location, city_id, game.engine_mode)
 	if order.get("stock_plan", false):
 		travel = 0
+	var weather_eta = -2
+	if on_train and not order.get("stock_plan", false):
+		var safe = game.rail_plan(city_id)
+		weather_eta = int(safe["eta"]) if safe["found"] else -1
 	var item: String = order["item"]
 	var target_qty = City.outstanding(order)
 	var held: int = owner.stock(item)
@@ -232,7 +236,7 @@ static func plan_order(game, city_id: String, order: Dictionary, location: Strin
 	# at catalog price only as a clearly indicated estimate; purchased items use
 	# actual marginal market quotations. Eternal core energy has no cash cost.
 	var cost = value(state["used"]) + int(shopping["cash"]) + value(shopping["unavailable"]) + (0 if on_train else int(state["energy"]) * int(Data.ITEMS["power"]["price"]))
-	var result = {"key": key, "target": target_qty, "pay": City.unpaid(order), "procurement": shopping, "power_blocked": power_blocked, "grid_budget": grid_budget, "held": held, "needed": needed, "available_held": int(available.get(item, 0)), "travel": travel,
+	var result = {"key": key, "target": target_qty, "pay": City.unpaid(order), "procurement": shopping, "power_blocked": power_blocked, "grid_budget": grid_budget, "held": held, "needed": needed, "available_held": int(available.get(item, 0)), "travel": travel, "weather_eta": weather_eta,
 		"cost": cost, "transport": transport, "eta": delivery_ticks, "jobs": 0, "total_jobs": total_jobs,
 		"missing": state["missing"], "inputs": state["used"], "surplus": state["surplus"], "energy": state["energy"], "steps": steps,
 		"ticks": ticks, "waiting": waiting, "bottleneck": bottleneck, "bottleneck_ticks": maxi(0, peak),
