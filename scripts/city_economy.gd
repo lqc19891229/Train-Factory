@@ -43,6 +43,9 @@ static func initialize(city: Dictionary, ordinal: int):
 	city["demand"] = profile["demand"].duplicate()
 	city["power_received"] = 0
 	city["power_generated"] = 0
+	city["last_industry"] = {}
+	city["contract_spending"] = 0
+	city["imports"] = {}
 	city["population"] = 80 + ordinal * 4
 	city["development"] = 1
 	city["delivered"] = 0
@@ -63,7 +66,7 @@ static func initialize(city: Dictionary, ordinal: int):
 		city["market"][id] = 0
 	issue_order(city, 0)
 
-const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "urgent": "紧急补给", "supply": "长期供应", "construction": "建材采购", "relief": "救援物资"}
+const KINDS = {"industrial": "工业制造", "purchase": "普通采购", "input": "工业原料补给", "urgent": "紧急补给", "supply": "长期供应", "construction": "建材采购", "relief": "救援物资"}
 
 static func sync_summary(city: Dictionary):
 	city["order"] = {}
@@ -81,22 +84,70 @@ static func find(city: Dictionary, id: int) -> Dictionary:
 			return order
 	return {}
 
+## Demand comes from autonomous workshops plus the city's profile consumption.
+## Targets are buffers, not free goods or additional consumption.
+static func requirements(city: Dictionary) -> Dictionary:
+	var result = {}
+	var level = int(city["development"])
+	for product in city["products"]:
+		var spec = WORKSHOPS[product]
+		var space = maxi(0, 18 + (level - 1) * 4 - int(city["market"].get(product, 0)))
+		var batches = mini(level, floori(float(space) / int(spec["qty"])))
+		if batches == 0:
+			continue
+		for item in spec["input"]:
+			if not result.has(item):
+				result[item] = {"industrial": 0, "civil": 0, "uses": []}
+			result[item]["industrial"] += int(spec["input"][item]) * batches
+			result[item]["uses"].append(product)
+	for item in city["demand"]:
+		if not result.has(item):
+			result[item] = {"industrial": 0, "civil": 0, "uses": []}
+		result[item]["civil"] = maxi(1, ceili(float(city["population"]) / 100.0))
+	for item in result:
+		var need = result[item]
+		need["target"] = mini(MARKET_LIMIT, maxi(4 + level, (int(need["industrial"]) + int(need["civil"])) * 2 + level))
+		need["stock"] = int(city["market"].get(item, 0))
+		need["deficit"] = maxi(0, int(need["target"]) - int(need["stock"]))
+	return result
+
+static func outstanding(order: Dictionary) -> int:
+	return int(order.get("qty", 0)) - int(order.get("delivered_qty", 0))
+
+static func unpaid(order: Dictionary) -> int:
+	return int(order.get("pay", 0)) - int(order.get("paid_current", 0))
+
+static func payment_for(order: Dictionary, qty: int) -> int:
+	# Cumulative integer settlement avoids rounding exploits on repeated partial deliveries.
+	return floori(float(int(order["delivered_qty"]) + qty) * int(order["pay"]) / int(order["qty"])) - int(order["paid_current"])
+
 static func issue_order(city: Dictionary, tick: int):
 	if tick < int(city["next_order"]):
 		return
+	var needs = requirements(city)
 	while city["contracts"].size() < 2:
 		var serial = int(city["order_serial"])
-		var kinds = ["purchase", "urgent", "supply", "construction", "relief", "industrial"]
+		var kinds = ["input", "urgent", "supply", "construction", "relief", "industrial"]
 		var kind: String = "industrial" if serial == 0 else kinds[(serial - 1 + int(city["ordinal"])) % kinds.size()]
 		var choices: Array = city["demand"].duplicate()
-		if kind == "purchase":
-			choices = ["coal", "wood", "scrap", "steel"]
+		if kind == "input":
+			choices = []
+			for item in needs:
+				if int(needs[item]["industrial"]) > 0:
+					choices.append(item)
 		elif kind == "construction":
 			choices = ["structure", "insulation", "repair"]
+			if int(city["development"]) >= 2:
+				choices.append_array(["board", "battery"])
 		elif kind in ["urgent", "relief"]:
 			choices = ["ration", "medkit", "water", "fuel_pack"]
+		elif kind == "supply" and serial > 2:
+			for item in needs:
+				if int(needs[item]["industrial"]) > 0 and not choices.has(item):
+					choices.append(item)
 		var chosen = ""
 		var best_need = 0
+		# Opening offer remains readable; subsequent orders are ranked by current shortages.
 		for i in range(choices.size()):
 			var item: String = choices[(i + serial) % choices.size()]
 			var occupied = false
@@ -105,28 +156,50 @@ static func issue_order(city: Dictionary, tick: int):
 					occupied = true
 			if occupied:
 				continue
-			var deficit = maxi(0, 4 + int(city["development"]) - int(city["market"].get(item, 0)))
+			var target = int(needs.get(item, {}).get("target", 4 + int(city["development"]) * 2))
+			var deficit = maxi(0, target - int(city["market"].get(item, 0)))
 			if deficit > best_need:
 				best_need = deficit
 				chosen = item
 		if chosen == "":
-			break
-		var qty = mini(2 + int(city["development"]), best_need)
+			# Do not deadlock a city's whole order generator when one category is fully stocked.
+			kind = "input"
+			for item in needs:
+				var occupied = false
+				for live in city["contracts"]:
+					if live["item"] == item:
+						occupied = true
+				if not occupied and int(needs[item]["industrial"]) > 0 and int(needs[item]["deficit"]) > best_need:
+					best_need = int(needs[item]["deficit"])
+					chosen = item
+			if chosen == "":
+				break
+		var level = int(city["development"])
+		var qty = mini(2 + level * 2 - 1, best_need)
 		var installments = 2 if kind == "supply" else 1
 		var bonus = 10 if kind in ["urgent", "relief"] else 5
-		var pay = (int(Data.ITEMS[chosen]["price"]) + bonus) * qty + 10
-		if int(city["treasury"]) - reserved(city) < pay * installments:
+		var scarcity = mini(5, floori(float(best_need) / 2.0))
+		var pay = (int(Data.ITEMS[chosen]["price"]) + bonus + scarcity) * qty + 10
+		var funds = int(city["treasury"]) - reserved(city)
+		# Smaller real orders may still be affordable when the full request is not.
+		while qty > 0 and pay * installments > funds:
+			qty -= 1
+			pay = (int(Data.ITEMS[chosen]["price"]) + bonus + scarcity) * qty + 10
+		if qty <= 0:
 			break
 		city["order_serial"] = serial + 1
-		var duration = 9 if kind in ["urgent", "relief"] else (20 if kind == "supply" else 14 + int(city["development"]) * 2)
+		var duration = 9 + level if kind in ["urgent", "relief"] else (20 + level if kind == "supply" else 14 + level * 3)
 		city["contracts"].append({"id": serial + 1, "item": chosen, "qty": qty, "pay": pay, "rep": 3 if kind in ["urgent", "relief", "construction"] else 2,
-			"issued": tick, "deadline": tick + duration, "kind": kind, "state": "open", "remaining": installments})
+			"issued": tick, "deadline": tick + duration, "kind": kind, "state": "open", "remaining": installments,
+			"installments": installments, "delivered_qty": 0, "paid_current": 0, "delivered_total": 0,
+			"paid_total": 0, "target_stock": int(city["market"].get(chosen, 0)) + best_need,
+			"reason": "工坊缺料" if kind == "input" else ("民生紧缺" if kind in ["urgent", "relief"] else "城邦库存补充")})
 	sync_summary(city)
 
 static func reserved(city: Dictionary) -> int:
 	var total = 0
 	for order in city.get("contracts", []):
-		total += int(order["pay"]) * int(order["remaining"])
+		total += int(order["pay"]) * (int(order["remaining"]) - 1) + unpaid(order)
 	return total
 
 static func archive(city: Dictionary, order: Dictionary, status: String):
@@ -140,6 +213,7 @@ static func archive(city: Dictionary, order: Dictionary, status: String):
 
 static func consume_and_produce(city: Dictionary):
 	var market: Dictionary = city["market"]
+	var report = {}
 	# Underground extraction and a small local grid are the NPC economy's sources.
 	for id in city["raw"]:
 		var local_limit = 18 + (int(city["development"]) - 1) * 4
@@ -161,23 +235,32 @@ static func consume_and_produce(city: Dictionary):
 		city["power_generated"] = int(city.get("power_generated", 0)) + generated
 	for product in city["products"]:
 		var spec = WORKSHOPS[product]
+		var row = {"batches": 0, "output": 0, "missing": {}, "power_short": false, "full": false}
+		report[product] = row
 		# At higher tiers existing industry gains throughput without free output.
 		for _batch in range(int(city["development"])):
-			if int(market[product]) + int(spec["qty"]) > 18 + (int(city["development"]) - 1) * 4 or int(market["power"]) < int(spec["power"]):
+			if int(market[product]) + int(spec["qty"]) > 18 + (int(city["development"]) - 1) * 4:
+				row["full"] = true
+				break
+			if int(market["power"]) < int(spec["power"]):
+				row["power_short"] = true
 				break
 			var fits = true
 			for id in spec["input"]:
 				if int(market[id]) < int(spec["input"][id]):
 					fits = false
-					break
+					row["missing"][id] = int(spec["input"][id]) - int(market[id])
 			if not fits:
 				break
 			for id in spec["input"]:
 				market[id] -= int(spec["input"][id])
 			market["power"] -= int(spec["power"])
 			market[product] += int(spec["qty"])
+			row["batches"] += 1
+			row["output"] += int(spec["qty"])
+	city["last_industry"] = report
 	for id in city["demand"]:
-		market[id] = maxi(0, int(market[id]) - 1)
+		market[id] = maxi(0, int(market[id]) - maxi(1, ceili(float(city["population"]) / 100.0)))
 
 static func tick_city(city: Dictionary, tick: int) -> int:
 	var missed = 0
@@ -192,15 +275,28 @@ static func tick_city(city: Dictionary, tick: int) -> int:
 	issue_order(city, tick)
 	return missed
 
-static func fulfill(city: Dictionary, tick: int, order: Dictionary):
-	city["treasury"] -= int(order["pay"])
-	city["market"][order["item"]] = mini(MARKET_LIMIT, int(city["market"][order["item"]]) + int(order["qty"]))
-	city["delivered"] += 1
-	## Paid commercial deliveries do not advance a city development milestone.
-	order["remaining"] -= 1
-	if int(order["remaining"]) > 0:
-		order["deadline"] = tick + 14
-	else:
-		archive(city, order, "completed")
-		city["next_order"] = tick + 3
+static func fulfill(city: Dictionary, tick: int, order: Dictionary, qty: int) -> Dictionary:
+	var payment = payment_for(order, qty)
+	city["treasury"] -= payment
+	city["market"][order["item"]] += qty
+	city["contract_spending"] += payment
+	city["imports"][order["item"]] = int(city["imports"].get(order["item"], 0)) + qty
+	order["delivered_qty"] += qty
+	order["paid_current"] += payment
+	order["delivered_total"] += qty
+	order["paid_total"] += payment
+	var done = outstanding(order) == 0
+	var finished = false
+	if done:
+		city["delivered"] += 1
+		order["remaining"] -= 1
+		if int(order["remaining"]) > 0:
+			order["deadline"] = tick + 14 + int(city["development"])
+			order["delivered_qty"] = 0
+			order["paid_current"] = 0
+		else:
+			finished = true
+			archive(city, order, "completed")
+			city["next_order"] = tick + 3
 	sync_summary(city)
+	return {"pay": payment, "installment_done": done, "finished": finished}

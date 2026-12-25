@@ -65,3 +65,14 @@ static func clear_chains(modules: Dictionary, uid: int):
 			module["queue"] = retained
 			activate(module)
 	clear(modules[uid])
+
+## Cancel one contract/work order without affecting unrelated queued work.
+static func remove_key(modules: Dictionary, key: String):
+	for module in modules.values():
+		var retained = []
+		for task in module.get("queue", []):
+			if task["key"] != key:
+				retained.append(task)
+		if retained.size() != module.get("queue", []).size():
+			module["queue"] = retained
+			activate(module)
