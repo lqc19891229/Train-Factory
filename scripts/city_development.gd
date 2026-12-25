@@ -98,7 +98,7 @@ static func contribute(city: Dictionary, item: String, qty: int) -> bool:
 			return false
 	city["development_completed"].append(stage["name"])
 	city["development"] += 1
-	city["population"] += 15 + int(city["development"]) * 5
+	# Housing capacity grows with development; population follows sustained public services.
 	for product in stage["unlock"]:
 		if not city["products"].has(product):
 			city["products"].append(product)
