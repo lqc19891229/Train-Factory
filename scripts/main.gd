@@ -213,7 +213,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.20  /  工业改装", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.21  /  动态行程", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -375,6 +375,7 @@ func action(method: String, args: Array):
 		return
 	var result = game.callv(method, args)
 	if method == "start" or (method == "load_campaign" and result):
+		train.update_train(game, "", selected_font, true)
 		selected_car_uid = -1
 		selected_module_uid = -1
 		center_mode = "map"
@@ -513,14 +514,14 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.20  ·  工业改装 / %s" % phase_text
+	header_sub.text = "V0.21  ·  动态行程 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
 		scene_title = "驶向 %s  |  %d/%d 行驶回合" % [game.destination["name"], game.distance - game.remaining, game.distance]
 	elif game.phase == "ended":
 		scene_title = game.last_order + "  /  " + game.end_reason
-	train.update_train(game.cars, game.phase == "travel", scene_title, selected_font, game.current_weather(), game.icing)
+	train.update_train(game, scene_title, selected_font)
 	render_left()
 	render_center()
 	render_right()

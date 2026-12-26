@@ -162,7 +162,20 @@ func run():
 	scene.action("depart", [route])
 	await process_frame
 	assert(scene.game.phase == "travel")
+	assert(scene.train.moving and scene.train.progress == 0.0)
+	var start_clock = scene.game.clock
+	scene.train._process(2.5)
+	assert(scene.train.speed == scene.train.cruise and scene.train.scroll_offset > 0)
+	assert(scene.game.clock == start_clock and scene.train.progress == 0.0)
+	if scene.game.remaining > 1:
+		scene.action("step", [])
+		await process_frame
+		assert(is_equal_approx(scene.train.progress, 1.0 / scene.game.distance))
 	scene.action("run_to_station", [])
+	assert(scene.train.docked and scene.train.platform < 0)
+	scene.train._process(4.0)
+	assert(scene.train.speed == 0 and scene.train.platform == 0)
+	assert(scene.train.region == scene.game.station.region)
 	await process_frame
 	assert(scene.game.phase == "station" and scene.game.station["id"] != capital and scene.game.unlocked_blueprints.has("precision"))
 	scene.action("open_base", [capital])
@@ -205,5 +218,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.20 UI SMOKE PASS")
+	print("V0.21 UI SMOKE PASS")
 	quit()
