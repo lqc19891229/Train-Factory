@@ -19,6 +19,15 @@ func run():
 	assert(scene.find_children("*", "Control", true, false).any(func(node): return node.get_script() == preload("res://scripts/production_flow.gd") and node.active))
 	scene.action("start", [36])
 	await process_frame
+	scene.select_module(machine)
+	var first_car = scene.selected_car_uid
+	scene.action("extend_car", [first_car, "length"])
+	scene.action("upgrade_machine", [machine])
+	await process_frame
+	assert(scene.game.car_size(first_car) == Vector2i(10, 4))
+	assert(scene.game.modules[machine].level == 2)
+	scene.action("start", [36])
+	await process_frame
 	var layout_uid = scene.game.add_module("heater")
 	scene.select_module(layout_uid)
 	await process_frame
@@ -196,5 +205,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.19 UI SMOKE PASS")
+	print("V0.20 UI SMOKE PASS")
 	quit()

@@ -307,7 +307,63 @@ func car_for(uid: int) -> Dictionary:
 
 func car_size(uid: int) -> Vector2i:
 	var car = car_for(uid)
-	return Data.CARRIAGES[car["id"]]["size"] if not car.is_empty() else Vector2i.ZERO
+	if car.is_empty():
+		return Vector2i.ZERO
+	return Data.CARRIAGES[car["id"]]["size"] + Vector2i(2 if car.get("length", false) else 0, 1 if car.get("width", false) else 0)
+
+func can_extend_car(uid: int, axis: String) -> bool:
+	var car = car_for(uid)
+	return phase == "station" and not car.is_empty() and Data.EXTENSIONS.has(axis) and not car.get(axis, false) and build_shortfall(Data.EXTENSIONS[axis]).is_empty()
+
+func extend_car(uid: int, axis: String) -> bool:
+	if not can_extend_car(uid, axis):
+		return false
+	pay_cost(Data.EXTENSIONS[axis])
+	car_for(uid)[axis] = true
+	record("第 %d 车扩建至 %s 格。" % [car_index(uid) + 1, Data.size_text(car_size(uid))])
+	return true
+
+func can_upgrade_machine(uid: int) -> bool:
+	if phase != "station" or not modules.has(uid) or role(uid) != "production" or modules[uid]["car_uid"] == -1:
+		return false
+	var level = modules[uid].get("level", 1)
+	return Data.UPGRADES.has(level) and build_shortfall(Data.UPGRADES[level]).is_empty()
+
+func upgrade_machine(uid: int) -> bool:
+	if not can_upgrade_machine(uid):
+		return false
+	var m = modules[uid]
+	var level = m.get("level", 1)
+	pay_cost(Data.UPGRADES[level])
+	m["level"] = level + 1
+	record("%s #%d 升至 Lv.%d" % [Data.MODULES[m.id].name, uid, m.level])
+	return true
+
+func specialized(uid: int) -> bool:
+	var m = modules[uid]
+	if m.car_uid == -1 or m.workers <= 0 or role(uid) != "production":
+		return false
+	for other in modules.values():
+		if other.uid != uid and other.car_uid == m.car_uid and other.id == m.id and other.workers > 0:
+			return true
+	return false
+
+func batch_capacity(uid: int) -> int:
+	var m = modules[uid]
+	if m.car_uid == -1 or m.workers <= 0:
+		return 0
+	return m.workers + int(m.get("level", 1) >= 2) + int(specialized(uid)) + int(m.id == "recovery" and m.get("level", 1) == 3)
+
+func industrial_recipe(uid: int, index: int) -> Dictionary:
+	var m = modules[uid]
+	var recipe = Data.MODULES[m.id].recipes[index]
+	if m.get("level", 1) < 3 or m.id == "recovery":
+		return recipe
+	# Keep shared blueprints immutable, including alternative inputs.
+	var improved = recipe.duplicate(true)
+	for item in improved.output:
+		improved.output[item] += 1
+	return improved
 
 func add_car(id: String) -> int:
 	var uid = next_car_uid
@@ -634,7 +690,7 @@ func recipe_for(uid: int) -> Dictionary:
 	var recipes: Array = Data.MODULES[module["id"]]["recipes"]
 	if recipes.is_empty():
 		return {}
-	var recipe: Dictionary = recipes[module["recipe"]]
+	var recipe: Dictionary = industrial_recipe(uid, module["recipe"])
 	for id in unlocked_techs:
 		if Data.TECHS[id]["module"] == module["id"]:
 			var efficient = recipe.duplicate(true)
@@ -1102,7 +1158,7 @@ func simulate_tick(weather: Dictionary, traveling: bool, _reserve: int, availabl
 		if not traveling:
 			results[uid] = {"count": 0, "uses": {}, "status": "停靠 · 待发车生产"}
 			continue
-		var workers = int(module["workers"])
+		var workers = batch_capacity(uid)
 		var temp = float(temps[car_uid])
 		if temp < -20:
 			results[uid] = {"count": 0, "uses": {}, "status": "设备冻结 · 暂停生产"}
@@ -1157,6 +1213,7 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 		modules[uid]["last"] = outcome["results"][uid]["status"]
 		if role(uid) == "production":
 			var flow = outcome["results"][uid]
+			flow["capacity"] = batch_capacity(uid)
 			flow["recipe_name"] = recipe_for(uid)["name"]
 			flow["car_number"] = car_index(modules[uid]["car_uid"]) + 1
 			flows[uid] = flow
@@ -1750,6 +1807,8 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 			return false
 	for key in SAVE_FIELDS:
 		set(key, data[key])
+	if not unlocked_blueprints.has("rolling"):
+		unlocked_blueprints.append("rolling")
 	rail_cache.clear()
 	rail_cache_context = ""
 	projection_cache.clear()

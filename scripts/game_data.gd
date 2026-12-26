@@ -33,7 +33,7 @@ const MATERIALS = ["steel", "conductor", "board", "refined_fuel", "polymer", "gl
 const GOODS = ["structure", "repair", "battery", "fuel_pack", "insulation", "ration", "medkit"]
 const BASIC_GOODS = ["structure", "repair", "insulation", "ration"]
 const ADVANCED_GOODS = ["battery", "fuel_pack", "medkit"]
-const STARTERS = ["material", "chemical", "assembly", "generator", "heater", "icebreaker"]
+const STARTERS = ["rolling", "material", "chemical", "assembly", "generator", "heater", "icebreaker"]
 const INDUSTRIES = {
 	"metal": ["iron_ore", "scrap", "steel", "structure", "repair"],
 	"electronics": ["ewaste", "cell", "conductor", "board", "battery"],
@@ -42,6 +42,12 @@ const INDUSTRIES = {
 	"survival": ["ice", "biomass", "water", "ration", "medkit"],
 }
 const MODULES = {
+	"rolling": {
+		"name": "重型轧钢机", "tag": "轧钢", "size": Vector2i(4, 2),
+		"color": Color("#edb759"), "slots": 2, "role": "production",
+		"desc": "批量轧制全钢结构件，无需聚合物。占地较大。",
+		"recipes": [{"name": "全钢结构轧制", "grade": 3, "input": {"steel": 5}, "output": {"structure": 2}, "energy": 3, "alternatives": []}],
+	},
 	"material": {
 		"name": "材料加工机",
 		"size": Vector2i(2, 2),
@@ -197,6 +203,7 @@ const MODULES = {
 	},
 }
 const MODULE_COSTS = {
+	"rolling": {"credits": 28, "materials": {"steel": 4, "polymer": 1}},
 	"material": {"credits": 14, "materials": {"steel": 2}},
 	"chemical": {"credits": 14, "materials": {"steel": 2, "polymer": 1}},
 	"assembly": {"credits": 18, "materials": {"steel": 3, "polymer": 1}},
@@ -210,7 +217,16 @@ const MODULE_COSTS = {
 	"icebreaker": {"credits": 12, "materials": {"steel": 2, "conductor": 1}},
 	"storage": {"credits": 14, "materials": {"battery": 1, "steel": 1}},
 }
+const EXTENSIONS = {
+	"length": {"credits": 16, "materials": {"steel": 2}},
+	"width": {"credits": 20, "materials": {"steel": 2, "polymer": 1}},
+}
+const UPGRADES = {
+	1: {"credits": 18, "materials": {"steel": 2}},
+	2: {"credits": 38, "materials": {"structure": 2, "polymer": 1}},
+}
 const CARRIAGES = {
+	"workshop": {"cargo": 65, "name": "宽体工业车厢", "size": Vector2i(10, 5), "color": Color("#be8750"), "credits": 42, "materials": {"structure": 2, "steel": 3}},
 	"light": {"cargo": 45, "name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 16, "materials": {"steel": 2}},
 	"standard": {"cargo": 70, "name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 22, "materials": {"steel": 3, "polymer": 1}},
 	"heavy": {"cargo": 100, "name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 32, "materials": {"structure": 2, "steel": 2}},

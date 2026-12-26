@@ -5,7 +5,10 @@ var phase = 0.0
 var accent = Color("#83dec4")
 var elapsed = 0.0
 
-func setup(running: bool, tint: Color):
+var machine = ""
+
+func setup(running: bool, tint: Color, kind: String = ""):
+	machine = kind
 	active = running
 	accent = tint
 	custom_minimum_size.y = 38
@@ -49,5 +52,23 @@ func _draw():
 	var light = accent if active else belt
 	draw_rect(Rect2(mid - 19, 3, 38, 31), Color("#20333a"))
 	draw_rect(Rect2(mid - 19, 3, 38, 31), light, false, 2)
+	if machine == "rolling":
+		for side in [-1, 1]:
+			var center = Vector2(mid + side * 8, 18)
+			draw_circle(center, 7, light)
+			draw_line(center, center + Vector2.RIGHT.rotated(side * phase * TAU * 3) * 6, belt, 2)
+		return
+	if machine == "material":
+		draw_rect(Rect2(mid - 12, 9, 24, 17), belt)
+		for i in range(3):
+			var h = 4 + (sin(phase * TAU * 4 + i) + 1) * 5 if active else 3.0
+			draw_rect(Rect2(mid - 10 + 7 * i, 24 - h, 5, h), gold if active else light)
+		return
+	if machine in ["chemical", "bio", "energy"]:
+		for i in range(3):
+			var x = mid - 9 + i * 9
+			draw_rect(Rect2(x - 3, 8, 6, 21), belt)
+			draw_circle(Vector2(x, 26 - 15 * fmod(phase * 2 + i / 3.0, 1.0)), 2.5, light)
+		return
 	draw_rect(Rect2(mid - 10, 7, 20, 7 + press * 10), light)
 	draw_rect(Rect2(mid - 10, 25, 20, 4), gold if press > 0 else belt)

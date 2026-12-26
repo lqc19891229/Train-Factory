@@ -213,7 +213,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.19  /  工业物流", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.20  /  工业改装", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -513,7 +513,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.19  ·  工业物流 / %s" % phase_text
+	header_sub.text = "V0.20  ·  工业改装 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -881,10 +881,16 @@ func render_center():
 	var index = game.car_index(selected_car_uid)
 	button(title_row, "前移", "move_car", [index, -1], game.phase == "station" and index > 0)
 	button(title_row, "后移", "move_car", [index, 1], game.phase == "station" and index < game.cars.size() - 1)
-	var dim: Vector2i = spec["size"]
+	var dim: Vector2i = game.car_size(selected_car_uid)
 	var temp = float(car["temp"])
 	label(box, "本车 %.1f°C · %s" % [temp, "冻结停产" if temp < -20 else ("低温降效" if temp < 0 else "正常运行")], 16, BAD if temp < 0 else ACCENT)
 	label(box, "俯视布局 · %s 格 | 已占用 %d / %d" % [Data.size_text(dim), game.occupied_cells(selected_car_uid), dim.x * dim.y], 14, MUTED)
+	var extensions = HFlowContainer.new()
+	box.add_child(extensions)
+	for axis in Data.EXTENSIONS:
+		var title = "加长 2 列" if axis == "length" else "加宽 1 行"
+		var done = car.get(axis, false)
+		button(extensions, title + (" · 已完成" if done else " · " + Data.cost_text(Data.EXTENSIONS[axis])), "extend_car", [selected_car_uid, axis], game.can_extend_car(selected_car_uid, axis))
 	var grid = CarriageGrid.new()
 	grid.setup(game, selected_car_uid, selected_module_uid, selected_font)
 	grid.module_selected.connect(Callable(self, "select_module"), CONNECT_DEFERRED)
@@ -911,6 +917,7 @@ func render_center():
 	render_storage()
 	# Compact production order across the whole train, including other carriages.
 	var queue = card(center_content)
+	render_industry_summary(queue)
 	label(queue, "生产执行顺序", 16, ACCENT)
 	label(queue, "引擎供给牵引后按配额供暖和生产；同类设备按车头到车尾、车厢内从左到右结算。", 13, MUTED)
 	var order: Array = []
@@ -937,6 +944,24 @@ func render_center():
 				if not flow.blocked.is_empty():
 					summary += " · " + flow.blocked
 			label(queue, "上回合 · " + summary, 13, ACCENT if flow.count > 0 else GOLD)
+
+func render_industry_summary(parent: Node):
+	var totals = {"inputs": {}, "outputs": {}}
+	var jobs = 0
+	var capacity = 0
+	for flow in game.last_tick.get("flows", {}).values():
+		if not flow.has("capacity") or flow.status.begins_with("停靠"):
+			continue
+		jobs += flow.count
+		capacity += flow.capacity
+		for kind in totals:
+			for item in flow.get(kind, {}):
+				totals[kind][item] = totals[kind].get(item, 0) + flow[kind][item]
+	if capacity > 0:
+		label(parent, "上回合全列 · %d / %d 批 · 产能利用率 %.0f%%" % [jobs, capacity, 100.0 * jobs / capacity], 16, ACCENT)
+		if jobs > 0:
+			label(parent, "总消耗  " + Data.amount_text(totals.inputs), 13, GOLD)
+			label(parent, "总产出  " + Data.amount_text(totals.outputs), 13, ACCENT)
 
 func render_energy():
 	var panel = card(center_content, ACCENT)
@@ -1012,7 +1037,7 @@ func render_flow(parent: Node, title: String, result: Dictionary):
 	var color = ACCENT if running else GOLD
 	label(parent, title, 14, color)
 	var belt = preload("res://scripts/production_flow.gd").new()
-	belt.setup(running, color)
+	belt.setup(running, color, game.modules[selected_module_uid].id)
 	parent.add_child(belt)
 	if not running:
 		label(parent, result.get("status", "暂无安全行程可供预测"), 13, GOLD)
@@ -1061,6 +1086,13 @@ func render_module_details():
 		else:
 			label(box, "电力容量 +20，当前总容量 %d。" % game.power_capacity(), 13, MUTED)
 		return
+	if role == "production":
+		var level = module.get("level", 1)
+		var grouped = game.specialized(uid)
+		label(box, "Lv.%d · 产能 %d 批/回合 · %s" % [level, game.batch_capacity(uid), "专业化 +1 批" if grouped else "同车两台同型设备配员后各 +1 批"], 14, ACCENT if grouped else MUTED)
+		if Data.UPGRADES.has(level):
+			var gain = "产能 +1 批" if level == 1 or module.id == "recovery" else "每批产出 +1"
+			button(box, "升级 · " + gain + " · " + Data.cost_text(Data.UPGRADES[level]), "upgrade_machine", [uid], game.can_upgrade_machine(uid))
 	var workers = hbox(box)
 	label(workers, "工人 %d / %d" % [module["workers"], spec["slots"]], 15)
 	button(workers, "−", "adjust_worker", [uid, -1], game.phase != "ended" and int(module["workers"]) > 0)
@@ -1069,7 +1101,8 @@ func render_module_details():
 	options.fit_to_longest_item = false
 	options.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	options.custom_minimum_size.y = 35
-	for recipe in spec["recipes"]:
+	for ri in range(spec["recipes"].size()):
+		var recipe = game.industrial_recipe(uid, ri)
 		options.add_item("%s  %s  →  %s" % [recipe["name"], "★".repeat(recipe["grade"]), Data.amount_text(recipe["output"])])
 	options.select(int(module["recipe"]))
 	options.disabled = game.phase == "ended"
@@ -1077,6 +1110,8 @@ func render_module_details():
 	box.add_child(options)
 	var history = game.last_tick.get("flows", {}).get(uid, {})
 	if not history.is_empty():
+		if history.get("capacity", 0) > 0 and not history.status.begins_with("停靠"):
+			label(box, "上回合设备利用率 %.0f%%" % (100.0 * history.count / history.capacity), 13, ACCENT)
 		render_flow(box, "第 %d 回合实绩 · %02d 车 · %s" % [game.last_tick.clock, history.car_number, history.recipe_name], history)
 	render_material_plans(box, uid)
 	if role == "production":
@@ -1127,7 +1162,7 @@ func render_material_plans(parent: Node, uid: int):
 	var preview = game.preview_production(uid)
 	render_flow(parent, "下回合预测 · 物流示意", preview)
 	var count = int(preview["count"])
-	var workers = int(module["workers"])
+	var workers = game.batch_capacity(uid)
 	var forecast = "下回合预计执行 %d / %d 次" % [count, workers]
 	if count > 0:
 		forecast += " · " + game.material_usage_text(recipe, preview["uses"])

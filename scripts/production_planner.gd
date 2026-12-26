@@ -57,7 +57,7 @@ static func recipe_energy(game, owner, module: Dictionary, recipe: Dictionary, o
 static func score(state: Dictionary) -> int:
 	var time = 0
 	for step in state["steps"]:
-		time += ceili(float(step["jobs"]) / int(step["workers"]))
+		time += ceili(float(step["jobs"]) / int(step["capacity"]))
 	return value(state["missing"]) * 100 + int(state["cost"]) + time * 3
 
 static func expand(game, owner, state: Dictionary, item: String, qty: int, visiting: Array, on_train: bool) -> Dictionary:
@@ -76,7 +76,7 @@ static func expand(game, owner, state: Dictionary, item: String, qty: int, visit
 			if module["car_uid"] == -1 or spec["role"] != "production" or module["id"] == "recovery" or not module["enabled"] or int(module["workers"]) <= 0:
 				continue
 			for ri in range(spec["recipes"].size()):
-				var recipe = spec["recipes"][ri]
+				var recipe = game.industrial_recipe(uid, ri) if on_train else spec["recipes"][ri]
 				var output = int(recipe["output"].get(item, 0))
 				if output <= 0:
 					continue
@@ -96,7 +96,7 @@ static func expand(game, owner, state: Dictionary, item: String, qty: int, visit
 					candidate["energy"] += energy
 					candidate["cost"] += energy * int(Data.ITEMS["power"]["price"])
 					candidate["steps"].append({"uid": uid, "recipe": ri, "mode": mode, "jobs": jobs, "item": item,
-						"inputs": inputs, "outputs": outputs, "energy": energy, "workers": int(module["workers"]),
+						"inputs": inputs, "outputs": outputs, "energy": energy, "workers": int(module["workers"]), "capacity": game.batch_capacity(uid) if on_train else int(module["workers"]),
 						"source": spec["name"] + " #" + str(uid), "recipe_name": recipe["name"], "material_name": plans[mode]["name"]})
 					var candidate_score = score(candidate)
 					if candidate_score < best_score:
@@ -211,7 +211,7 @@ static func plan_order(game, city_id: String, order: Dictionary, location: Strin
 		total_jobs += int(step["jobs"])
 		var uid = step["uid"]
 		var module = owner.modules[uid]
-		var throughput = int(step["workers"])
+		var throughput = int(step["capacity"])
 		if on_train:
 			var per_job = maxi(1, ceili(float(step["energy"]) / int(step["jobs"])))
 			throughput = mini(throughput, floori(float(grid_budget) / per_job))
@@ -225,7 +225,7 @@ static func plan_order(game, city_id: String, order: Dictionary, location: Strin
 		if not visited_modules.has(uid):
 			visited_modules.append(uid)
 			for task in module.get("queue", []):
-				waiting += ceili(float(task["remaining"]) / maxi(1, int(module["workers"])))
+				waiting += ceili(float(task["remaining"]) / maxi(1, int(step["capacity"])))
 		if int(loads[uid]) > peak:
 			peak = int(loads[uid])
 			bottleneck = step["source"]

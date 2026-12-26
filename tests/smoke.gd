@@ -1189,7 +1189,47 @@ func test_production_flow():
 	game.apply_tick(calm, false, 0)
 	check(game.last_tick.flows[uid].count == 0, "station clears previous production")
 
+func test_industrial_building():
+	var game = new_game(36, true)
+	var car = game.cars[0].uid
+	var uid = module_uid(game, "material")
+	var origin = game.modules[uid].pos
+	game.inventory.steel = 20
+	game.inventory.polymer = 5
+	game.inventory.structure = 3
+	game.credits = 250
+	check(game.extend_car(car, "length") and game.extend_car(car, "width"), "expand both axes")
+	var cash = game.credits
+	check(game.car_size(car) == Vector2i(10, 5) and game.modules[uid].pos == origin, "expansion retains layout")
+	check(not game.extend_car(car, "length") and game.credits == cash and not game.extend_car(car, "id"), "extension validation")
+	game.phase = "travel"
+	check(not game.upgrade_machine(uid) and not game.extend_car(game.cars[1].uid, "width"), "station-only construction")
+	game.phase = "station"
+	check(game.upgrade_machine(uid) and game.upgrade_machine(uid) and not game.upgrade_machine(uid), "upgrade cap")
+	check(game.batch_capacity(uid) == 2 and game.recipe_for(uid).output.steel == 3, "upgraded throughput and yield")
+	var second = game.add_module("material")
+	check(game.place_module(second, car, Vector2i(8, 0)), "new tiles usable")
+	check(game.batch_capacity(uid) == 3 and game.recipe_for(second).output.steel == 2, "specialization without leaking upgrades")
+	check(game.arrange_module(second, game.cars[1].uid) and game.batch_capacity(uid) == 2, "transfer removes grouping")
+	game.uninstall_module(second)
+	var mill = game.build_module("rolling")
+	check(mill > 0 and game.arrange_module(mill, car), "rolling mill installed")
+	var batch = game.run_jobs(mill, {"steel": 5, "power": 5}, 0, 1)
+	check(batch.outputs == {"structure": 2}, "steel-only structure recipe")
+	game.inventory.steel = 0
+	game.inventory.iron_ore = 8
+	game.inventory.coal = 4
+	var plan = game.plan_stock("steel", 6)
+	check(plan.steps.size() == 1 and plan.steps[0].jobs == 2 and plan.steps[0].capacity == 2, "planner applies machine upgrades")
+	var path = "user://test_industrial_v20.save"
+	var restored = new_game(77, true)
+	check(game.save_campaign(path) and restored.load_campaign(path) and restored.car_size(car) == Vector2i(10, 5) and restored.modules[uid].level == 3, "persist upgrades")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	game.credits = 0
+	check(not game.upgrade_machine(mill) and not game.extend_car(game.cars[1].uid, "length"), "reject unaffordable changes")
+
 func _initialize():
+	test_industrial_building()
 	test_production_flow()
 	test_layout()
 	catalog_test()
@@ -1215,5 +1255,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.19 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.20 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)
