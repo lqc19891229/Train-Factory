@@ -1147,7 +1147,29 @@ func survival_balance_test():
 			crises += 1 if Survival.status(city) == "危机" else 0
 		check(population > int(initial * 0.6) and crises > 0, "120-tick no-player scenario generates crises without immediate world-wide collapse")
 
+func test_layout():
+	var game = new_game(36, true)
+	var dest = game.add_car("standard")
+	var uid = game.add_module("material")
+	check(game.arrange_module(uid, dest), "auto install")
+	var m = game.modules[uid]
+	m["queue"] = [{"jobs": 2}]
+	var workers = m["workers"]
+	check(game.arrange_module(uid, dest, true) and m["rotated"], "rotate and fit")
+	check(game.arrange_module(uid, game.cars[1]["uid"]), "direct transfer")
+	check(m["workers"] == workers and m["queue"] == [{"jobs": 2}], "keep assignment")
+	var snapshot = m.duplicate(true)
+	game.phase = "travel"
+	check(not game.arrange_module(uid, dest) and m == snapshot, "travel lock")
+	game.phase = "station"
+	for i in range(33):
+		var other = game.add_module("material")
+		if not game.arrange_module(other, dest):
+			break
+	check(not game.arrange_module(uid, dest) and m == snapshot, "full car atomic failure")
+
 func _initialize():
+	test_layout()
 	catalog_test()
 	weather_test()
 	hazard_test()
@@ -1171,5 +1193,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.17 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.18 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

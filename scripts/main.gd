@@ -213,7 +213,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.17  /  城邦民生", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.18  /  车厢改装", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -395,6 +395,10 @@ func action(method: String, args: Array):
 		logistics_target_kind = "market"
 		module_build_id = "material"
 		carriage_build_id = "standard"
+	elif method == "arrange_module" and result:
+		selected_module_uid = args[0]
+		selected_car_uid = args[1]
+		center_mode = "module"
 	elif method == "buy_outpost" and result:
 		selected_base_city = game.station["id"]
 		selected_base_uid = -1
@@ -509,7 +513,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.17  ·  城邦民生 / %s" % phase_text
+	header_sub.text = "V0.18  ·  车厢改装 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -961,6 +965,38 @@ func render_energy():
 	if game.phase == "station":
 		button(center_content, "返回路线选择", "left_mode", ["routes"])
 
+func render_layout_tools(box: Control, uid: int):
+	var m = game.modules[uid]
+	var source = m["car_uid"]
+	if source != -1:
+		var row = hbox(box, 4)
+		label(row, "微调 (%d,%d)" % [m["pos"].x + 1, m["pos"].y + 1], 13, MUTED)
+		for step in [["左", Vector2i.LEFT], ["右", Vector2i.RIGHT], ["上", Vector2i.UP], ["下", Vector2i.DOWN]]:
+			var pos = m["pos"] + step[1]
+			button(row, step[0], "place_module", [uid, source, pos], game.can_place(uid, source, pos, m["rotated"]))
+		if not game.can_rotate(uid):
+			var turn = game.layout_target(uid, source, true)
+			if turn.is_empty():
+				label(box, "本车没有能容纳旋转后设备的位置。", 13, GOLD)
+			else:
+				button(box, "旋转并移至 (%d,%d)" % [turn.pos.x + 1, turn.pos.y + 1], "arrange_module", [uid, source, true])
+	if source != -1 and game.cars.size() == 1:
+		return
+	label(box, "自动安装到车厢" if source == -1 else "直接转移到其他车厢 · 保留工人和排产", 13, ACCENT)
+	var choices = HFlowContainer.new()
+	box.add_child(choices)
+	for i in range(game.cars.size()):
+		var dest = game.cars[i]["uid"]
+		if dest == source:
+			continue
+		var target = game.layout_target(uid, dest)
+		var caption = "%02d · 无空间" % (i + 1)
+		if not target.is_empty():
+			caption = "%02d · (%d,%d)" % [i + 1, target.pos.x + 1, target.pos.y + 1]
+			if target.rotated != m["rotated"]:
+				caption += " 旋转"
+		button(choices, caption, "arrange_module", [uid, dest], not target.is_empty())
+
 func render_module_details():
 	if not game.modules.has(selected_module_uid):
 		var empty = card(center_content)
@@ -976,6 +1012,8 @@ func render_module_details():
 		if Data.TECHS[tech_id]["module"] == module["id"]:
 			label(box, "已应用 · " + Data.TECHS[tech_id]["name"], 13, ACCENT)
 	var controls = hbox(box, 5)
+	if game.phase == "station":
+		render_layout_tools(box, uid)
 	button(controls, "旋转 90°", "rotate_module", [uid], game.can_rotate(uid))
 	if module["car_uid"] != -1:
 		button(controls, "拆卸至模块库", "uninstall_module", [uid], game.phase == "station")
@@ -984,8 +1022,6 @@ func render_module_details():
 		button(controls, "取消选择", "deselect_module")
 		label(box, "待安装 · 选择任意车厢后点击空格，或从模块库拖入。拆卸不会销毁设备。", 14, GOLD)
 		return
-	if game.phase == "station" and not game.can_rotate(uid):
-		label(box, "当前位置空间不足，先移动模块再旋转。", 13, GOLD)
 	var role = game.role(uid)
 	if role in ["heater", "generator"]:
 		button(box, "关闭设备" if module["enabled"] else "启用设备", "set_enabled", [uid, not module["enabled"]], game.phase != "ended", module["enabled"])

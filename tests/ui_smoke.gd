@@ -11,6 +11,16 @@ func run():
 	scene.game.persist_archive = false
 	scene.action("start", [36])
 	await process_frame
+	var layout_uid = scene.game.add_module("heater")
+	scene.select_module(layout_uid)
+	await process_frame
+	var dest = scene.game.cars[1]["uid"]
+	scene.action("arrange_module", [layout_uid, dest])
+	await process_frame
+	assert(scene.selected_car_uid == dest and scene.selected_module_uid == layout_uid)
+	assert(scene.game.modules[layout_uid]["car_uid"] == dest)
+	scene.action("start", [36])
+	await process_frame
 	var capital = Development.CAPITAL
 	assert(scene.game.station["id"] == capital and scene.game.routes.size() >= 2 and scene.game.outposts.is_empty())
 	for mode in ["map", "orders", "research", "module", "logistics", "energy", "stock", "economy", "infrastructure", "survival", "network"]:
@@ -178,5 +188,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.17 UI SMOKE PASS")
+	print("V0.18 UI SMOKE PASS")
 	quit()

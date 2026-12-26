@@ -372,6 +372,39 @@ func can_place(uid: int, car_uid: int, pos: Vector2i, rotated: bool) -> bool:
 			return false
 	return true
 
+# Prefer the current orientation, then minimum Manhattan distance in row order.
+func layout_target(uid: int, car_uid: int, turn_only: bool = false) -> Dictionary:
+	if phase != "station" or not modules.has(uid) or car_index(car_uid) < 0:
+		return {}
+	var m = modules[uid]
+	var origin: Vector2i = m["pos"] if m["car_uid"] == car_uid else Vector2i.ZERO
+	var orientations = [not m["rotated"]] if turn_only else [m["rotated"], not m["rotated"]]
+	for rotated in orientations:
+		var limit = car_size(car_uid) - module_size(uid, rotated)
+		var best = {}
+		var distance = INF
+		for y in range(limit.y + 1):
+			for x in range(limit.x + 1):
+				var pos = Vector2i(x, y)
+				var cost = abs(x - origin.x) + abs(y - origin.y)
+				if cost < distance and can_place(uid, car_uid, pos, rotated):
+					best = {"pos": pos, "rotated": rotated}
+					distance = cost
+		if not best.is_empty():
+			return best
+	return {}
+
+func arrange_module(uid: int, car_uid: int, turn_only: bool = false) -> bool:
+	var target = layout_target(uid, car_uid, turn_only)
+	if target.is_empty():
+		return false
+	var previous = modules[uid]["rotated"]
+	modules[uid]["rotated"] = target["rotated"]
+	if place_module(uid, car_uid, target["pos"]):
+		return true
+	modules[uid]["rotated"] = previous
+	return false
+
 func place_module(uid: int, car_uid: int, pos: Vector2i) -> bool:
 	if not modules.has(uid):
 		return false
