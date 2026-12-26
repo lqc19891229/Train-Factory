@@ -4,6 +4,7 @@ const Infra = preload("res://scripts/infrastructure.gd")
 const Regions = preload("res://scripts/regions.gd")
 const EngineCore = preload("res://scripts/perpetual_engine.gd")
 const Data = preload("res://scripts/game_data.gd")
+const Guide = preload("res://scripts/onboarding.gd")
 const RunState = preload("res://scripts/run_state.gd")
 const TrainView = preload("res://scripts/train_view.gd")
 const WorldMapView = preload("res://scripts/world_map_view.gd")
@@ -214,7 +215,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.24.1  /  专业车厢", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.25  /  首次经营", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -246,6 +247,16 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
+	if method == "guide_toggle":
+		game.guide["hidden"] = not game.guide.get("hidden", false)
+		refresh(true)
+		return
+	if method == "guide_upgrade":
+		selected_car_uid = game.cars[0].uid
+		selected_module_uid = -1
+		center_mode = "upgrade"
+		refresh(true)
+		return
 	if method == "open_economy":
 		economy_city = str(args[0])
 		center_mode = "economy"
@@ -519,7 +530,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.24.1  ·  专业车厢 / %s" % phase_text
+	header_sub.text = "V0.25  ·  首次经营 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -1282,7 +1293,100 @@ func render_car_construction():
 	if game.cars.size() >= RunState.MAX_CARS:
 		label(panel, "已达到编组上限。", 14, BAD)
 
+func render_guide():
+	if game.phase == "ended":
+		return
+	if game.guide.get("hidden", false):
+		button(right_content, "展开新手引导", "guide_toggle")
+		return
+	var done = Guide.progress(game)
+	var count = done.values().count(true)
+	var panel = card(right_content, ACCENT)
+	panel.name = "FirstJourney"
+	var header = hbox(panel)
+	label(header, "首次经营  %d/%d" % [count, done.size()], 16, ACCENT)
+	spacer(header)
+	button(header, "收起" if count == done.size() else "跳过", "guide_toggle")
+	var bar = ProgressBar.new()
+	bar.max_value = done.size()
+	bar.value = count
+	bar.show_percentage = false
+	bar.custom_minimum_size.y = 7
+	panel.add_child(bar)
+	if count == done.size():
+		label(panel, "首次经营完成！接下来可以在全列生产管理中设置自动补产。", 14, GOLD)
+		button(panel, "全列生产管理", "center_mode", ["dispatch"])
+		return
+	var goals: Array[String] = []
+	for key in Guide.STEPS:
+		if not done[key]:
+			goals.append(Guide.STEPS[key])
+	label(panel, "待完成 · " + " / ".join(goals), 13, MUTED)
+	if game.phase == "travel":
+		if not done.produced:
+			label(panel, "推进一回合，已配员的设备会在途中加工。若没有产出，检查设备的用料和工人。", 14)
+			button(panel, "推进 1 回合", "step", [], true, true)
+			button(panel, "检查设备", "center_mode", ["module"])
+		else:
+			label(panel, "上回合完成 %d 批。到站后才能向当地城邦交货。" % game.last_tick.get("jobs", 0), 14)
+			button(panel, "继续行驶至车站", "run_to_station", [], true, true)
+		return
+	if not done.delivered:
+		var pick = Guide.suggestion(game)
+		if not pick.is_empty():
+			var city = game.world_stations[pick.city]
+			var order = game.contract(pick.city, pick.id)
+			label(panel, "%s · %s ×%d · 本期 %dC" % [city.name, Data.item_name(pick.item), pick.qty, CityEconomy.unpaid(order)], 15, GOLD)
+			if pick.route >= 0:
+				label(panel, "停站时不生产。按当前设置行驶 %d 回合，预计到站持有 %d 件。合同还剩 %d 回合。" % [pick.ticks, pick.held, order.deadline - game.clock], 13)
+			else:
+				label(panel, "货物已备齐，交货后可领取本期报酬。", 14)
+			if not pick.accepted:
+				button(panel, "接受这份合同", "accept_contract", [pick.city, pick.id], true, true)
+			elif pick.route >= 0:
+				button(panel, "发车前往 " + city.name, "depart", [pick.route], game.can_depart(pick.route), true)
+			else:
+				button(panel, "交付本期货物", "fulfill", [pick.id], game.can_fulfill(pick.id), true)
+			button(panel, "查看生产计划", "open_plan", [pick.city, pick.id])
+			return
+		label(panel, "附近暂无预计能直接交齐的合同。打开工业合同，选择生产计划查看缺料和工序。", 14)
+		if not done.produced:
+			var practice = Guide.practice_route(game)
+			if not practice.is_empty():
+				label(panel, "也可以先跑一趟，预计加工 %d 批，到站再找合同。" % practice.jobs, 13, GOLD)
+				button(panel, "发车前往 " + practice.name, "depart", [practice.route], true, true)
+		button(panel, "查看工业合同", "center_mode", ["orders"], true, true)
+		button(panel, "查看路线", "left_mode", ["routes"])
+		return
+	if not done.produced or not done.arrived:
+		label(panel, "选择安全线路发车。停站时不生产，途中至少完成一批加工。", 14)
+		button(panel, "选择线路", "left_mode", ["routes"])
+		button(panel, "检查生产设备", "center_mode", ["module"])
+		return
+	if not done.expanded:
+		var car = game.cars[0]
+		var next = game.next_car_upgrade(car.uid)
+		label(panel, "升级现有车厢或建造新车。第 1 节%s需要 %s。" % [next.name, Data.cost_text(next.cost)], 14)
+		button(panel, "查看第 1 节升级路线", "guide_upgrade", [], true, true)
+		button(panel, "新增车厢", "center_mode", ["car"])
+		return
+	var stage = Development.current(game.station)
+	label(panel, "给「%s」投入一件物资。援建消耗库存，阶段完工后可获得声望。" % stage.name, 14)
+	var ready = false
+	for item in stage.needs:
+		if game.can_contribute_development(game.station.id, item, 1):
+			button(panel, "投入 1 件" + Data.item_name(item), "contribute_development", [game.station.id, item, 1], true, true)
+			ready = true
+			break
+	if not ready:
+		for item in stage.needs:
+			if item in Data.GOODS or item in Data.MATERIALS:
+				button(panel, "规划生产 · " + Data.item_name(item), "open_plan", [game.station.id, game.development_request_id(game.station.id, item)])
+				break
+	button(panel, "查看援建缺口与生产计划", "open_development", [game.station.id])
+
 func render_right():
+	render_guide()
 	if game.phase == "travel":
 		var flight = card(right_content)
 		label(flight, "无线电交易预报", 20, ACCENT)

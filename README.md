@@ -1,4 +1,17 @@
-# 列车工厂 / Train Factory — Godot 4.6 原型 V0.24.1
+# 列车工厂 / Train Factory — Godot 4.6 原型 V0.25
+
+## V0.25 首次经营
+
+新局右栏显示「首次经营」。六个目标按实际经营结果记录，可以换顺序完成。点「跳过」可收起，随时点「展开新手引导」恢复。进度和显示偏好随经营存档保存。没有引导记录的旧档默认收起。
+
+1. 接一份合同。优先推荐已接、预计可交齐的本地或直达合同。接单和发车需要分别点击。
+2. 途中生产。停站不生产。点击「推进 1 回合」查看实际加工批数，缺料时可检查生产设备。
+3. 抵达下一站。可以逐回合前进，也可连续行驶至车站。
+4. 交齐一期合同。分批交付时，交齐本期所需数量才完成这一步。
+5. 扩建列车。升级任意车厢或新建一节车厢均可。
+6. 援建城邦。在当地投入至少一件发展物资。完成后可进入全列生产管理。
+
+行程预测在副本中逐回合模拟列车生产和队列，不推进真实时钟。预测依据当前配置，不保证到站市场、城邦财政或自动装卸后的可交付数量。没有合适的直达合同时，可以先跑一趟生产，或在合同终端规划其他路线。
 
 ## V0.24.1 专业车厢
 
@@ -79,7 +92,6 @@ V0.20 引入车厢加长与加宽，V0.24 已将两项扩建纳入固定升级�
 
 | 版本 | 目标 | 验收重点 |
 |---|---|---|
-| V0.25 | 前 30 分钟引导 | 跑通生产、交货、扩建与援建 |
 | V0.26 | 平衡与性能 | 测试长列车与多城邦模拟开销 |
 | V0.27 | Steam 试玩版 | 验证完整试玩流程与存档兼容性 |
 
@@ -165,6 +177,7 @@ godot --headless --path . --editor --import --quit
 godot --headless --path . --quit-after 10
 godot --headless --path . --script tests/smoke.gd
 godot --headless --path . --script tests/ui_smoke.gd
+godot --headless --path . --script tests/onboarding_smoke.gd
 godot --headless --path . --script tests/train_view_smoke.gd
 godot --headless --path . --script tests/city_view_smoke.gd
 ```

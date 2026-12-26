@@ -63,6 +63,7 @@ var stock_floors: Dictionary = {}
 var fatal_position: Variant = null
 var fatal_weather: Dictionary = {}
 var outposts: Dictionary = {}
+var guide: Dictionary = {}
 var trade_delivered = 0
 var business = {}
 var shipments: Array = []
@@ -127,6 +128,7 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	engine_mode = "normal"
 	heat_budget = 2
 	industry_limit = EngineCore.BASE_OUTPUT
+	guide = {}
 	trade_delivered = 0
 	business = {"purchases": 0, "sales": 0, "contract_income": 0, "completed": 0, "expired": 0, "units": 0}
 	clock = 0
@@ -1309,6 +1311,8 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 		succumb_to_ice_rain(weather, train_position())
 		return
 	var outcome = simulate_tick(weather, traveling, reserve, inventory.duplicate(), traction_cost)
+	if traveling and outcome.jobs > 0:
+		guide["produced"] = true
 	inventory = outcome["stock"]
 	var flows = {}
 	for car in cars:
@@ -1703,6 +1707,7 @@ func accept_contract(city_id: String, id: int) -> bool:
 	if phase == "ended" or order.is_empty() or order["state"] != "open" or clock > int(order["deadline"]):
 		return false
 	order["state"] = "accepted"
+	guide["accepted"] = true
 	CityEconomy.sync_summary(world_stations[city_id])
 	record("接受 %s · %s ×%d" % [world_stations[city_id]["name"], Data.item_name(order["item"]), order["qty"]])
 	return true
@@ -1904,7 +1909,7 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 17, "stock_targets": stock_targets, "stock_floors": stock_floors, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 17, "guide": guide, "stock_targets": stock_targets, "stock_floors": stock_floors, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1937,6 +1942,7 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 			return false
 	for key in SAVE_FIELDS:
 		set(key, data[key])
+	guide = data.get("guide", {"hidden": true, "produced": last_tick.get("jobs", 0) > 0})
 	stock_targets = data.get("stock_targets", {})
 	stock_floors = data.get("stock_floors", {})
 	if not unlocked_blueprints.has("rolling"):

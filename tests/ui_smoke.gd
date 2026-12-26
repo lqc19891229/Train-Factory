@@ -11,6 +11,13 @@ func run():
 	scene.game.persist_archive = false
 	scene.action("start", [36])
 	await process_frame
+	assert(scene.find_child("FirstJourney", true, false) != null)
+	scene.action("guide_toggle", [])
+	await process_frame
+	assert(scene.game.guide.hidden and scene.find_child("FirstJourney", true, false) == null)
+	scene.action("guide_toggle", [])
+	await process_frame
+	assert(not scene.game.guide.hidden)
 	var machine = scene.game.production_order().filter(func(id): return scene.game.modules[id]["id"] == "material")[0]
 	scene.game.apply_tick({"phase": 0, "name": "平静", "outside": 10, "rain": false, "freeze": false, "thaw": false}, true, 0)
 	scene.select_module(machine)
@@ -246,5 +253,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.24.1 UI SMOKE PASS")
+	print("V0.25 UI SMOKE PASS")
 	quit()

@@ -56,5 +56,5 @@ func run():
 			break
 	assert(game.phase == "station" and game.station.id == City.CAPITAL)
 	assert(game.station.departure_snapshot == snapshot)
-	print("V0.24.1 CITY VIEW PASS")
+	print("V0.25 CITY VIEW PASS")
 	quit()
