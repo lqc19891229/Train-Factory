@@ -40,7 +40,7 @@ const CARD = Color("#222f38")
 const STROKE = Color("#35454e")
 const TEXT = Color("#e1e8e9")
 const MUTED = Color("#9eafb5")
-const ACCENT = Color("#65d3c6")
+const ACCENT = Color("#e7b86e")
 const GOLD = Color("#e9b572")
 const BAD = Color("#ec9491")
 
@@ -102,14 +102,14 @@ func build_theme():
 	t.set_color("font_disabled_color", "Button", Color("#697984"))
 	t.set_color("font_color", "OptionButton", TEXT)
 	t.set_stylebox("panel", "PanelContainer", box_style(PANEL, STROKE, 9, 10))
-	t.set_stylebox("normal", "Button", box_style(Color("#2d414b"), Color("#4f6870"), 5, 6))
-	t.set_stylebox("hover", "Button", box_style(Color("#3b5960"), ACCENT, 5, 6))
-	t.set_stylebox("pressed", "Button", box_style(Color("#28484a"), ACCENT, 5, 6))
+	t.set_stylebox("normal", "Button", box_style(Color("#303438"), Color("#88724e"), 5, 6))
+	t.set_stylebox("hover", "Button", box_style(Color("#493f33"), ACCENT, 5, 6))
+	t.set_stylebox("pressed", "Button", box_style(Color("#4d3926"), ACCENT, 5, 6))
 	t.set_stylebox("disabled", "Button", box_style(Color("#222d33"), Color("#34434b"), 5, 6))
 	t.set_stylebox("focus", "Button", box_style(Color(0, 0, 0, 0), ACCENT, 5, 1))
 	t.set_stylebox("normal", "OptionButton", box_style(Color("#293b44"), STROKE, 5, 6))
 	t.set_stylebox("hover", "OptionButton", box_style(Color("#3a5058"), ACCENT, 5, 6))
-	t.set_stylebox("pressed", "OptionButton", box_style(Color("#28484a"), ACCENT, 5, 6))
+	t.set_stylebox("pressed", "OptionButton", box_style(Color("#4d3926"), ACCENT, 5, 6))
 	t.set_stylebox("disabled", "OptionButton", box_style(Color("#202d33"), STROKE, 5, 6))
 	t.set_stylebox("focus", "OptionButton", box_style(Color(0, 0, 0, 0), ACCENT, 5, 1))
 	t.set_stylebox("panel", "PopupMenu", box_style(PANEL, STROKE, 4, 4))
@@ -157,8 +157,8 @@ func button(parent: Node, value: String, method: String, args: Array = [], enabl
 	b.focus_mode = Control.FOCUS_ALL
 	b.add_theme_font_size_override("font_size", 15)
 	if strong and enabled:
-		b.add_theme_stylebox_override("normal", box_style(Color("#26574f"), ACCENT, 5, 6))
-		b.add_theme_color_override("font_color", Color("#e2fff9"))
+		b.add_theme_stylebox_override("normal", box_style(Color("#564127"), ACCENT, 5, 6))
+		b.add_theme_color_override("font_color", Color("#fff0cd"))
 	b.pressed.connect(Callable(self, "action").bind(method, args))
 	parent.add_child(b)
 	return b
@@ -179,7 +179,7 @@ func separator(parent: Node):
 
 const TRAIN_PAGES = ["train", "module", "car", "upgrade", "build", "energy", "dispatch", "stock"]
 const PAGE_TITLES = {
-	"train": "列车概况", "module": "车厢管理", "car": "新增车厢", "upgrade": "车厢升级",
+	"train": "列车剖面", "module": "车厢管理", "car": "新增车厢", "upgrade": "车厢升级",
 	"build": "制造模块", "energy": "引擎配电", "dispatch": "生产管理", "stock": "备货计划",
 	"local": "站点与路线", "market": "城邦市场", "orders": "工业合同", "plan": "生产计划",
 	"node": "站点详情", "city_orders": "本站合同", "city_market": "市场行情", "guide": "首次经营", "menu": "更多功能", "base": "地下据点",
@@ -241,7 +241,15 @@ func build_ui():
 	drawer_title = label(row, "", 19, ACCENT)
 	button(row, "关闭  ×", "center_mode", ["map"])
 	train = TrainView.new()
-	train.custom_minimum_size.y = 147
+	train.custom_minimum_size.y = 360
+	train.picked.connect(func(uid):
+		if uid == -1:
+			action("center_mode", ["energy"])
+		else:
+			center_mode = "module"
+			selected_module_uid = -1
+			select_car(uid)
+	, CONNECT_DEFERRED)
 	train.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	stack.add_child(train)
 	var scroll = ScrollContainer.new()
@@ -299,14 +307,24 @@ func render_shell():
 	drawer.custom_minimum_size.x = 440 if center_mode in ["node", "local", "guide", "menu", "legend", "log"] else 650
 	drawer_title.text = "经营结算" if game.phase == "ended" and center_mode == "market" else PAGE_TITLES.get(center_mode, "地图图例")
 	train.visible = center_mode == "train"
+	map_view.get_parent().visible = not train.visible
+	drawer.size_flags_horizontal = Control.SIZE_EXPAND_FILL if train.visible else Control.SIZE_FILL
+	if train.visible:
+		train.custom_minimum_size.y = clampf(size.y * 0.47, 240, 480)
+		train.inspect_cars(game, selected_car_uid)
 	if center_mode == "map":
 		return
 	if center_mode in TRAIN_PAGES:
 		var tabs = hbox(center_content)
-		for tab in [["概况", "train"], ["车厢", "module"], ["生产", "dispatch"], ["备货", "stock"], ["配电", "energy"]]:
+		for tab in [["剖面", "train"], ["车厢", "module"], ["生产", "dispatch"], ["备货", "stock"], ["配电", "energy"]]:
 			button(tabs, tab[0], "center_mode", [tab[1]], true, tab[1] == center_mode)
 	match center_mode:
 		"train":
+			var controls = hbox(center_content)
+			for option in [["−", -1], ["适配全列", 0], ["+", 1]]:
+				button(controls, option[0], "train_zoom", [option[1]])
+			label(controls, "拖动平移 · 滚轮缩放 · 点击车厢管理设备或升级", 14, MUTED)
+			label(center_content, "状态灯预报下一生产回合，停站时按首条安全路线估算。货箱反映全列共享库存。", 14, GOLD)
 			label(center_content, "乘员健康 %d%%    蓄电 %d/%d    车厢 %d/%d" % [game.crew_health, game.stock("power"), game.power_capacity(), game.cars.size(), RunState.MAX_CARS], 16, GOLD)
 			render_inventory()
 			render_industry_summary(center_content)
@@ -362,6 +380,9 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
+	if method == "train_zoom":
+		train.zoom_at(args[0], train.size.x / 2)
+		return
 	if method == "map_layer":
 		map_view.layer = int(args[0])
 		if map_view.layer != 1:

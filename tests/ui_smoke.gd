@@ -256,5 +256,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.25.2 UI SMOKE PASS")
+	print("V0.26.0 UI SMOKE PASS")
 	quit()

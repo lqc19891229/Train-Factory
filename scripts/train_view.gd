@@ -1,5 +1,5 @@
 extends Control
-## Lightweight, asset-free train visualization. All artwork is original procedural drawing.
+## Interactive side elevation with a shared illustration atlas.
 const Data = preload("res://scripts/game_data.gd")
 var car_list: Array = []
 var moving = false
@@ -22,11 +22,248 @@ var docked = true
 var progress = -1.0
 var mode = ""
 
+# Raw fallback also supports smoke tests before the first editor import.
+var art: Texture2D = load_art()
+
+func load_art() -> Texture2D:
+	var path = "res://art/train.webp"
+	if ResourceLoader.exists(path):
+		return load(path)
+	return ImageTexture.create_from_image(Image.load_from_file(path))
+
+const ROOMS = {
+	"material": Rect2(578, 451, 349, 188),
+	"assembly": Rect2(949, 451, 349, 188),
+	"bio": Rect2(1316, 451, 348, 188)
+}
+signal picked(uid: int)
+var rooms = []
+var selected = -1
+var fill_ratio = 0.0
+var zoom = 1.0
+var pan = 0.0
+var down = false
+var dragged = false
+var origin = Vector2.ZERO
+var start_pan = 0.0
+var pulse = 0.0
+
+func inspect_cars(game, uid):
+	selected = uid
+	rooms.clear()
+	fill_ratio = clampf(float(game.cargo_used()) / maxf(1, game.cargo_capacity()), 0, 1)
+	var jobs = game.preview_jobs()
+	for car in car_list:
+		var room = {"parts": [], "label": "空舱", "color": Color("#ccd5da"), "tip": "", "active": {}}
+		var warning = ""
+		for m in game.modules_in_car(car.uid):
+			if game.role(m.uid) != "production":
+				continue
+			var result = jobs.get(m.uid, {})
+			var status = result.get("status", "暂无预报")
+			room.tip += Data.MODULES[m.id].name + " · " + status + "\n"
+			var kind = m.id
+			if kind == "rolling":
+				kind = "material"
+			if kind != "chemical" and not ROOMS.has(kind):
+				kind = "assembly"
+			if not room.parts.has(kind):
+				room.parts.append(kind)
+			if result.get("count", 0) > 0:
+				room.active[kind] = true
+			elif warning == "":
+				warning = status.split(" · ")[0].left(6)
+		if room.parts.is_empty():
+			if car.id == "freight":
+				room.label = "共享 %d%%" % roundi(fill_ratio * 100)
+			elif not game.modules_in_car(car.uid).is_empty():
+				room.label = "辅助设备"
+			if game.cargo_free() <= 0:
+				warning = "货舱已满"
+		if not room.active.is_empty():
+			room.label = "可生产"
+			room.color = Color("#94da93")
+		if warning != "":
+			room.label = warning
+			room.color = Color("#ffce72")
+			if "冻结" in warning:
+				room.color = Color("#ff7966")
+			elif "货舱" in warning:
+				room.color = Color("#ff9844")
+			elif "待机" in warning or "完成" in warning or "预报" in warning:
+				room.color = Color("#ccd5da")
+		rooms.append(room)
+	clamp_pan()
+	queue_redraw()
+
+func pitch():
+	return minf((size.x - 20) / (car_list.size() + 1.5) * zoom, (size.y - 90) / 0.68)
+
+func clamp_pan():
+	pan = clampf(pan, 0, maxf(0, pitch() * (car_list.size() + 1.5) + 20 - size.x))
+
+func zoom_at(step, anchor):
+	var old = maxf(1, pitch())
+	zoom = 1.0 if step == 0 else clampf(zoom * pow(1.25, step), 1, 10)
+	pan = (pan + anchor - 10) * pitch() / old - anchor + 10
+	clamp_pan()
+	queue_redraw()
+
+func vehicle_rect(index):
+	var unit = pitch()
+	var left = maxf(10, (size.x - unit * (car_list.size() + 1.5)) / 2) - pan
+	var height = unit * 0.68
+	return Rect2(left + (0 if index == 0 else index + 0.5) * unit, size.y - 20 - height,
+		unit * (1.5 if index == 0 else 1) - 4, height)
+
+func hit(point):
+	for i in range(car_list.size() + 1):
+		var box = vehicle_rect(i).grow_individual(0, 26, 0, 0)
+		if box.has_point(point):
+			return i
+	return -1
+
+func _get_tooltip(point):
+	var i = hit(point)
+	if i == 0:
+		return "零号引擎 · 查看引擎设置"
+	if i > 0 and i <= rooms.size():
+		return Data.car_name(car_list[i-1]) + " · " + rooms[i-1].label + "\n" + rooms[i-1].tip.strip_edges()
+	return ""
+
+func _gui_input(event):
+	if event is InputEventMouseMotion and down:
+		dragged = dragged or event.position.distance_to(origin) > 5
+		if dragged:
+			pan = start_pan + origin.x - event.position.x
+			clamp_pan()
+			queue_redraw()
+	elif event is InputEventMouseButton:
+		if event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			zoom_at(1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1, event.position.x)
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				down = true
+				dragged = false
+				origin = event.position
+				start_pan = pan
+			elif down:
+				down = false
+				var i = hit(event.position)
+				if not dragged and i >= 0 and hit(origin) == i:
+					picked.emit(-1 if i == 0 else car_list[i-1].uid)
+		accept_event()
+
+func interior(kind, r, active):
+	var tint = Color.WHITE if active else Color("#b2b6bf")
+	if ROOMS.has(kind):
+		var src = ROOMS[kind]
+		var width = minf(src.size.x, src.size.y * r.size.x / r.size.y)
+		src.position.x += (src.size.x - width) / 2
+		src.size.x = width
+		draw_texture_rect_region(art, r, src, tint)
+		if active and kind == "material":
+			draw_circle(r.get_center(), r.size.x * 0.17, Color(1, 0.55, 0.1, 0.14 + 0.09 * sin(pulse * 6)))
+	elif kind == "chemical":
+		draw_rect(r, Color("#342c41"))
+		for j in range(3):
+			var tank = Rect2(r.position + r.size * Vector2(0.06 + j * 0.31, 0.13), r.size * Vector2(0.25, 0.79))
+			draw_rect(tank, Color("#80669a"))
+			draw_rect(tank, Color("#bfaf98"), false, 2)
+			for f in [0.17, 0.78]:
+				draw_rect(Rect2(tank.position + Vector2(0, f * tank.size.y), Vector2(tank.size.x, 4)), Color("#564758"))
+			if active:
+				draw_circle(tank.position + tank.size * Vector2(0.45, 0.75 - fmod(pulse + j * 0.4, 1) * 0.5), 2, Color("#efd4ff"))
+	else:
+		draw_rect(r, Color("#332e29"))
+		for n in range(ceili(fill_ratio * 18)):
+			var crate = Rect2(r.position + r.size * Vector2((n % 6) / 6.0, (2 - floori(n / 6.0)) / 3.0), r.size / Vector2(6, 3)).grow(-1)
+			draw_rect(crate, Color("#94643b"))
+			draw_rect(crate, Color("#e1b377"), false, 1)
+			draw_line(crate.position, crate.end, Color("#d2a265"), 2)
+
+func draw_engine(r):
+	# Clip the illustrated locomotive to its silhouette, excluding the original sky and HUD.
+	var uv = PackedVector2Array([Vector2(2,686),Vector2(35,590),Vector2(66,578),Vector2(66,492),
+		Vector2(119,467),Vector2(145,466),Vector2(145,424),Vector2(202,424),Vector2(202,459),
+		Vector2(241,459),Vector2(241,439),Vector2(294,439),Vector2(294,455),Vector2(356,440),
+		Vector2(409,440),Vector2(436,450),Vector2(538,443),Vector2(562,461),Vector2(562,690)])
+	var points = PackedVector2Array()
+	for pt in uv:
+		points.append(r.position + (pt - Vector2(2,424)) / Vector2(560,266) * r.size)
+	for i in range(uv.size()):
+		uv[i] /= art.get_size()
+	draw_polygon(points, PackedColorArray([Color.WHITE]), uv, art)
+	# The three crank pins share a phase, keeping the coupling rod horizontal.
+	var crank = Vector2.RIGHT.rotated(-scroll_offset / maxf(1, r.size.y * 0.15)) * r.size.y * 0.065
+	var axle = r.position + r.size * Vector2(0.398, 0.84)
+	var spacing = Vector2(0.18 * r.size.x, 0)
+	for n in range(3):
+		var center = axle + n * spacing
+		draw_line(center, center + crank, Color("#514436"), r.size.y * 0.034)
+		draw_circle(center + crank, r.size.y * 0.027, Color("#b18e58"))
+	draw_line(axle + crank, axle + spacing * 2 + crank, Color("#c6ad85"), r.size.y * 0.018)
+	var hub = r.position + r.size * Vector2(0.68, 0.38)
+	draw_arc(hub, r.size.y * 0.19, 0, TAU, 48, Color(1,0.76,0.24,0.5 + 0.3 * sin(pulse * 3)), 3)
+	for k in range(3):
+		var point = hub + Vector2.RIGHT.rotated(pulse + k * TAU / 3) * r.size.y * 0.19
+		draw_circle(point, 2, Color("#ffed91"))
+
+func draw_consist():
+	clamp_pan()
+	for i in range(car_list.size() + 1):
+		var r = vehicle_rect(i)
+		if r.end.x < 0 or r.position.x > size.x:
+			continue
+		var title = "零号引擎"
+		var lamp = Color("#ffca64")
+		if i == 0:
+			draw_engine(r)
+		else:
+			var car = car_list[i-1]
+			var room = rooms[i-1] if i <= rooms.size() else {"parts": [], "label": "", "active": {}, "color": Color.WHITE}
+			var level = Data.car_level(car)
+			lamp = room.color
+			title = "%02d  %s Lv.%d" % [i, Data.car_name(car), level]
+			if r.size.x > 235:
+				title += " · " + room.label
+			elif r.size.x < 155:
+				title = "%02d · Lv.%d" % [i, level]
+			draw_rect(Rect2(r.position + Vector2(-6, r.size.y * 0.83), Vector2(8, 5)), Color("#8c8478"))
+			draw_texture_rect_region(art, r, Rect2(569,442,367,248))
+			var bay = Rect2(r.position + r.size * Vector2(0.024,0.036), r.size * Vector2(0.952,0.76))
+			var parts = room.parts if not room.parts.is_empty() else ["cargo"]
+			var section = bay.size / Vector2(parts.size(), 1)
+			for j in range(parts.size()):
+				var area = Rect2(bay.position + Vector2(j * section.x,0), section)
+				interior(parts[j], area, room.active.has(parts[j]) and moving)
+				draw_rect(area, Color("#292825"), false, 2)
+			var trim = Color("#deb771") if level >= 4 else Data.CARRIAGES[car.id].color
+			if level >= 2:
+				draw_line(bay.position, Vector2(bay.end.x,bay.position.y), trim, 4)
+			if level >= 3:
+				draw_rect(bay, trim, false, 3)
+			if level >= 4:
+				for n in range(9):
+					draw_circle(bay.position + Vector2(bay.size.x * n / 8,0), 3, Color("#ffdf91"))
+			if selected == car.uid:
+				draw_rect(r.grow(1), Color("#ffcb75"), false, 2)
+		draw_rect(Rect2(r.position - Vector2(0,26),Vector2(r.size.x,24)),Color("#222528"))
+		draw_circle(r.position + Vector2(11,-14), 5, lamp)
+		if ui_font:
+			draw_string(ui_font, r.position + Vector2(22,-9), title, HORIZONTAL_ALIGNMENT_LEFT, maxf(1,r.size.x-25), 13, Color("#ffe7bb"))
+
 func _ready():
-	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	visibility_changed.connect(func(): down = false)
+	mouse_force_pass_scroll_events = false
 	clip_contents = true
 
 func update_train(game, message: String, font: Font, reset := false):
+	if reset:
+		zoom = 1
+		pan = 0
+		rooms.clear()
 	var was_moving = moving
 	car_list = game.cars
 	moving = game.phase == "travel"
@@ -53,6 +290,9 @@ func update_train(game, message: String, font: Font, reset := false):
 	queue_redraw()
 
 func _process(delta: float):
+	if is_visible_in_tree():
+		pulse += delta
+		queue_redraw()
 	if moving or speed > 0.0:
 		var previous = speed
 		speed = move_toward(speed, cruise if moving else 0.0, 84.0 * delta)
@@ -136,54 +376,7 @@ func _draw():
 		draw_rect(Rect2((i - 1) * 25.0 + sleeper_shift, ground_y - 4.0, 14.0, 14.0), Color("#46504d"))
 	draw_line(Vector2(0, ground_y), Vector2(w, ground_y), Color("#829096"), 2.0)
 	draw_line(Vector2(0, ground_y + 8.0), Vector2(w, ground_y + 8.0), Color("#55616c"), 2.0)
-	var count = car_list.size() + 1
-	var car_w = clampf((w - 38.0) / float(count) - 9.0, 55.0, 153.0)
-	var total = count * (car_w + 9.0) - 9.0
-	var x_start = (w - total) * 0.5
-	var body_h = minf(64.0, h * 0.5)
-	var y = ground_y - body_h - 10.0
-	for i in range(count):
-		var x = x_start + i * (car_w + 9.0)
-		var base = Color("#314653") if i == 0 else Data.CARRIAGES[car_list[i - 1]["id"]]["color"]
-		var title = "零号引擎" if i == 0 else "%d号%s" % [i, Data.car_name(car_list[i - 1])]
-		var body = Rect2(x, y, car_w, body_h)
-		draw_rect(Rect2(x + 4, y + 4, car_w, body_h + 4), Color("#0d141a"))
-		if i == 0:
-			draw_colored_polygon(PackedVector2Array([Vector2(x - 13, y + body_h), Vector2(x + 1, y + 11), Vector2(x + 1, y + body_h)]), Color("#537080"))
-			draw_rect(Rect2(x + 7, y - 6, car_w * 0.42, 6), Color("#182731"))
-			draw_colored_polygon(PackedVector2Array([Vector2(x - 9, y + 42), Vector2(x - 154, y + 23), Vector2(x - 154, ground_y)]), Color(1, 0.85, 0.5, 0.14))
-			draw_circle(Vector2(x - 8, y + 42), 3, Color("#ffdd8e"))
-		draw_rect(body, Color("#26323a"))
-		draw_rect(body, base, false, 2.0)
-		draw_rect(Rect2(x + 3, y + 3, car_w - 6, 8), base.darkened(0.2))
-		draw_rect(Rect2(x + 6, y + body_h - 14.0, car_w - 12, 10), base.darkened(0.60))
-		if i > 0:
-			for mark in range(Data.car_level(car_list[i - 1]) - 1):
-				draw_rect(Rect2(x + 6 + mark * 7, y + 5, 4, 4), Color("#ffe2a4"))
-		if i == 0:
-			draw_rect(Rect2(x + 8, y + 15, car_w * 0.37, 20), Color("#62b6ba"))
-			draw_rect(Rect2(x + car_w * 0.58, y + 18, car_w * 0.29, 5), Color("#dcab62"))
-			draw_rect(Rect2(x + 6, y + body_h - 8, 13, 4), Color("#eac88a"))
-		else:
-			for j in range(3):
-				var win_w = (car_w - 26.0) / 3.0
-				var win_x = x + 8.0 + float(j) * (win_w + 5.0)
-				var warm = float(car_list[i - 1].get("temp", 18))
-				var window = Color("#d6ad65") if warm >= 10 else (Color("#719ead") if warm >= 0 else Color("#46677f"))
-				draw_rect(Rect2(win_x, y + 16.0, win_w, 18.0), window)
-				draw_rect(Rect2(win_x + 2, y + 18, maxf(2, win_w - 4), 3), base.lightened(0.25))
-		for j in range(2):
-			var wheel_pos = Vector2(x + 15.0 + float(j) * (car_w - 30.0), ground_y - 6.0)
-			draw_circle(wheel_pos, 7, Color("#111b21"))
-			draw_arc(wheel_pos, 7, 0, TAU, 16, Color("#71818a"), 1.5)
-			for spoke in range(4):
-				var arm = Vector2.RIGHT.rotated(-scroll_offset / 7.0 + spoke * PI / 2)
-				draw_line(wheel_pos, wheel_pos + arm * 6, Color("#adbabe"), 1.4)
-			draw_circle(wheel_pos, 2.5, base)
-		if i < count - 1:
-			draw_line(Vector2(x + car_w, ground_y - 19.0), Vector2(x + car_w + 9, ground_y - 19.0), Color("#9aa6ad"), 3.0)
-		if ui_font:
-			draw_string(ui_font, Vector2(x + 2, y + body_h - 5), title, HORIZONTAL_ALIGNMENT_CENTER, car_w - 4, 11, Color("#e3e8eb"))
+	draw_consist()
 	if icing > 0:
 		draw_rect(Rect2(0, h - 30, w, 13), Color(0.58, 0.78, 0.9, float(icing) * 0.035))
 	if weather.get("rain", false) or weather.get("freeze", false) or weather.get("phase") == Climate.WARNING:

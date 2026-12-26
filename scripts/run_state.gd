@@ -1345,9 +1345,11 @@ func advance_station():
 			record("停靠时钟 %d · %s %d°C · 电力 %d / 健康 %d" % [clock, weather["name"], weather["outside"], stock("power"), crew_health])
 
 func preview_production(uid: int) -> Dictionary:
-	var empty = {"count": 0, "uses": {}}
+	return preview_jobs().get(uid, {"count": 0, "uses": {}})
+
+func preview_jobs() -> Dictionary:
 	if phase == "ended" or (phase == "station" and routes.is_empty()):
-		return empty
+		return {}
 	var route_index = -1
 	if phase == "station":
 		for i in range(routes.size()):
@@ -1355,15 +1357,15 @@ func preview_production(uid: int) -> Dictionary:
 				route_index = i
 				break
 		if route_index < 0:
-			return empty
+			return {}
 	var schedule = travel_schedule if phase == "travel" else route_schedule(route_index)
 	var index = distance - remaining if phase == "travel" else 0
 	if not schedule[index]["impact"].is_empty():
-		return empty
+		return {}
 	var available = inventory.duplicate()
 	var cost = int(schedule[index]["cost"])
 	var outcome = simulate_tick(schedule[index]["weather"], true, 0, available, cost)
-	return outcome["results"].get(uid, empty)
+	return outcome["results"]
 
 func material_usage_text(recipe: Dictionary, uses: Dictionary) -> String:
 	var plans = Data.material_plans(recipe)
