@@ -42,5 +42,5 @@ func run():
 	assert(game.load_campaign(path))
 	assert(game.guide.hidden and Guide.progress(game).values().count(true) == 6)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.25.1 ONBOARDING PASS")
+	print("V0.25.2 ONBOARDING PASS")
 	quit()

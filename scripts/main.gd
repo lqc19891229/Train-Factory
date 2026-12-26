@@ -182,13 +182,15 @@ const PAGE_TITLES = {
 	"train": "列车概况", "module": "车厢管理", "car": "新增车厢", "upgrade": "车厢升级",
 	"build": "制造模块", "energy": "引擎配电", "dispatch": "生产管理", "stock": "备货计划",
 	"local": "站点与路线", "market": "城邦市场", "orders": "工业合同", "plan": "生产计划",
-	"node": "站点详情", "guide": "首次经营", "menu": "更多功能", "base": "地下据点",
+	"node": "站点详情", "city_orders": "本站合同", "city_market": "市场行情", "guide": "首次经营", "menu": "更多功能", "base": "地下据点",
 	"logistics": "物流运输", "network": "区域贸易", "development": "城邦发展", "research": "科研",
 	"economy": "产业需求", "infrastructure": "铁路建设", "survival": "民生", "log": "经营日志"
 }
 var drawer: PanelContainer
 var drawer_title: Label
 var map_view
+var layers: OptionButton
+var follow_control: CheckButton
 var toolbar: HBoxContainer
 var map_tools: HBoxContainer
 var last_page = ""
@@ -217,12 +219,18 @@ func build_ui():
 	map_view.node_selected.connect(Callable(self, "select_map_node"), CONNECT_DEFERRED)
 	atlas.add_child(map_view)
 	var legend = hbox(atlas, 8)
-	for entry in [["平静", "#41614f"], ["预警", "#c29042"], ["冰雨禁区", "#c34e56"], ["解冻", "#477ea9"]]:
-		var swatch = ColorRect.new()
-		swatch.color = Color(entry[1])
-		swatch.custom_minimum_size = Vector2(12, 12)
-		legend.add_child(swatch)
-		label(legend, entry[0], 13, MUTED, false)
+	layers = OptionButton.new()
+	for title in WorldMapView.LAYERS:
+		layers.add_item(title)
+	layers.item_selected.connect(func(i): action("map_layer", [i]))
+	legend.add_child(layers)
+	button(legend, "全图", "reset_camera")
+	button(legend, "定位列车", "locate_train")
+	follow_control = CheckButton.new()
+	follow_control.text = "跟随"
+	follow_control.toggled.connect(map_view.set_follow)
+	map_view.follow_changed.connect(follow_control.set_pressed_no_signal)
+	legend.add_child(follow_control)
 	spacer(legend)
 	button(legend, "图例", "center_mode", ["legend"])
 	drawer = PanelContainer.new()
@@ -285,6 +293,7 @@ func render_shell():
 	button(map_tools, "−", "map_preview", [-1], map_preview > 0)
 	label(map_tools, "实时" if map_preview == 0 else "预报 +%d 回合" % map_preview, 14, ACCENT, false)
 	button(map_tools, "+", "map_preview", [1], map_preview < 8)
+	layers.select(map_view.layer)
 	map_view.setup(game, map_preview, selected_station_id, selected_font)
 	drawer.visible = center_mode != "map"
 	drawer.custom_minimum_size.x = 440 if center_mode in ["node", "local", "guide", "menu", "legend", "log"] else 650
@@ -309,7 +318,29 @@ func render_shell():
 		"log":
 			for entry in game.log:
 				label(center_content, entry, 14, TEXT)
+		"city_orders":
+			var city = game.world_stations[selected_station_id]
+			button(center_content, "返回 " + city.name, "center_mode", ["node"])
+			for order in city.contracts:
+				render_contract_card(center_content, city, order, false)
+			if city.contracts.is_empty():
+				label(center_content, "暂无采购合同。", 15, MUTED)
+		"city_market":
+			var city = game.world_stations[selected_station_id]
+			button(center_content, "返回 " + city.name, "center_mode", ["node"])
+			label(center_content, "远程行情 · 首件报价，交易需停靠。价差与上次离站时比较。", 14, GOLD)
+			var old = city.get("departure_snapshot", {}).get("quotes", {})
+			for item in Data.ITEMS:
+				if item == "power":
+					continue
+				var qty = game.market_available(city.id, item)
+				var price = game.market_quote(city.id, item, 1, true)
+				var change = " (%+d)" % (price - old[item]) if old.has(item) and qty > 0 else ""
+				var offer = "买入 %dC%s ×%d" % [price, change, qty] if qty > 0 else "暂无货源"
+				label(center_content, "%s · %s · 卖出 %dC" % [Data.item_name(item), offer, game.market_quote(city.id, item, 1, false)], 14, ACCENT if item in city.demand else TEXT)
 		"legend":
+			label(center_content, "滚轮缩放，按住左键拖动，双击聚焦城邦。全图恢复视野，跟随开启后镜头随列车移动。", 15)
+			label(center_content, "下方选择图层。天气图中琥珀色为预警、红色为禁区、蓝色为解冻。贸易图显示一项需求与本地货源首件报价，括号内为较上次离站的价差。", 14, GOLD)
 			label(center_content, "点击站点查看详情和安全路线。橙色列车表示当前位置，金色站点表示自有据点，站点上方的金色短线表示已完成的援建阶段。", 15)
 			label(center_content, "青色为规划路线，橙色为受损铁路，红色为危险或封锁路段。预警区应及时撤离，冰雨禁区不可进入，解冻区采集需破冰。", 15)
 			label(center_content, "地图上方的加减号只改变天气预报。发车始终按当前时钟结算。", 14, GOLD)
@@ -331,6 +362,19 @@ func clear_content(parent: Node):
 
 func action(method: String, args: Array):
 	var before = game.phase
+	if method == "map_layer":
+		map_view.layer = int(args[0])
+		if map_view.layer != 1:
+			map_preview = 0
+		refresh()
+		return
+	if method == "reset_camera":
+		map_view.reset_camera()
+		return
+	if method == "locate_train":
+		map_view.set_follow(true)
+		map_view.set_follow(false)
+		return
 	if method == "guide_toggle":
 		game.guide["hidden"] = not game.guide.get("hidden", false)
 		center_mode = "map" if game.guide.hidden else "guide"
@@ -471,6 +515,7 @@ func action(method: String, args: Array):
 		refresh()
 		return
 	if method == "map_preview":
+		map_view.layer = 1
 		map_preview = clampi(map_preview + int(args[0]), 0, 8)
 		refresh()
 		return
@@ -483,6 +528,7 @@ func action(method: String, args: Array):
 		return
 	var result = game.callv(method, args)
 	if method == "start" or (method == "load_campaign" and result):
+		map_view.reset_run()
 		train.update_train(game, "", selected_font, true)
 		selected_car_uid = -1
 		selected_module_uid = -1
@@ -853,6 +899,29 @@ func render_station_details():
 	var weather = Weather.at(target, game.clock + map_preview)
 	var safe_direct = false
 	label(box, target["name"] + "  ·  " + target["city_type"], 18, GOLD)
+	var shortcuts = hbox(box, 5)
+	button(shortcuts, "市场", "center_mode", ["market" if game.phase == "station" and target.id == game.station.id else "city_market"])
+	button(shortcuts, "合同", "center_mode", ["city_orders"])
+	button(shortcuts, "资源", "map_layer", [2])
+	button(shortcuts, "发展", "open_development", [target.id])
+	if game.phase == "station":
+		if selected_station_id == game.station["id"]:
+			label(box, "列车当前停靠站", 14, GOLD)
+		else:
+			var direct = false
+			for i in range(game.routes.size()):
+				if game.routes[i]["station"]["id"] == selected_station_id:
+					direct = true
+					safe_direct = game.can_depart(i)
+					var forecast = game.forecast_route(i)
+					label(box, "现在出发：%d 回合 · %d 电力 · %s" % [game.route_duration(i), forecast["traction"], "安全" if forecast["safe"] else ("线路中断" if forecast["closed"] else "第%d回合进入致命区" % forecast["first_fatal"])], 14, ACCENT if forecast["safe"] else BAD)
+					label(box, " → ".join(forecast["phases"]), 12, MUTED)
+					button(box, "驶向此站（按当前时钟）" if forecast["safe"] else ("线路中断" if forecast["closed"] else "冰雨封锁"), "depart", [i], game.can_depart(i), true)
+			if not direct:
+				label(box, "非直连站点，需经中途铁路。", 13, MUTED)
+	if game.phase == "station" and selected_station_id != game.station["id"] and not safe_direct:
+		render_rail_plan(box, selected_station_id, true)
+
 	label(box, "%s · %s专长" % [target["region_name"], Regions.NAMES_BY_INDUSTRY[target["specialty"]]], 14, ACCENT)
 	label(box, "人口 %d/%d · 发展等级 %d · 财政 %dC" % [target["population"], Survival.housing(target), target["development"], target["treasury"]], 13, MUTED)
 	label(box, "民生：%s · 健康%d · 稳定度%d" % [Survival.status(target), target["survival"]["health"], target["survival"]["stability"]], 13, BAD if Survival.status(target) != "稳定" else ACCENT)
@@ -873,29 +942,9 @@ func render_station_details():
 		label(box, "可进入 · 矿藏仍冻结，需要破冰采掘机", 14, ACCENT)
 	var order = target["order"]
 	label(box, "无待交付订单" if not game.active_order(target) else "订单：%s ×%d · %dC · 剩%d回合" % [Data.item_name(order["item"]), CityEconomy.outstanding(order), CityEconomy.unpaid(order), order["deadline"] - game.clock], 14, TEXT)
-	if game.phase == "station":
-		if selected_station_id == game.station["id"]:
-			label(box, "列车当前停靠站", 14, GOLD)
-		else:
-			var direct = false
-			for i in range(game.routes.size()):
-				if game.routes[i]["station"]["id"] == selected_station_id:
-					direct = true
-					safe_direct = game.can_depart(i)
-					var forecast = game.forecast_route(i)
-					label(box, "现在出发：%d 回合 · %d 电力 · %s" % [game.route_duration(i), forecast["traction"], "安全" if forecast["safe"] else ("线路中断" if forecast["closed"] else "第%d回合进入致命区" % forecast["first_fatal"])], 14, ACCENT if forecast["safe"] else BAD)
-					label(box, " → ".join(forecast["phases"]), 12, MUTED)
-					button(box, "驶向此站（按当前时钟）" if forecast["safe"] else ("线路中断" if forecast["closed"] else "冰雨封锁"), "depart", [i], game.can_depart(i), true)
-			if not direct:
-				label(box, "非直连站点，需经中途铁路。", 13, MUTED)
-	if game.phase == "station" and selected_station_id != game.station["id"] and not safe_direct:
-		render_rail_plan(box, selected_station_id, true)
-
 	if game.phase == "station" and selected_station_id == game.station.id:
-		button(box, "进入本站市场", "center_mode", ["market"])
 		button(box, "采集与站点操作", "left_mode", ["station"])
 	button(box, "铁路与车站建设", "open_infrastructure", [selected_station_id])
-	button(box, "查看发展路线", "open_development", [selected_station_id], true, true)
 	var milestone = game.city_development(selected_station_id)
 	label(box, "下一里程碑：" + str(milestone.get("name", "全部完成")), 14, GOLD)
 	button(box, "查看产业需求", "open_economy", [selected_station_id])
