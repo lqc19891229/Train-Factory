@@ -1026,19 +1026,26 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 	var uses = {}
 	var completed = 0
 	var status = "待机 · 未分配工人"
+	var inputs = {}
+	var output = {}
 	for _worker in range(max_jobs):
 		var plan_index = _execute_recipe_once(recipe, plans, int(module["material_mode"]), available, reserve)
 		if plan_index < 0:
 			status = "缺少原料" if plan_index == -1 else ("功率预算或电力不足" if plan_index == -2 else ("储电容量不足 · 停止发电" if plan_index == -3 else "货舱已满 · 暂停生产"))
 			break
 		uses[plan_index] = int(uses.get(plan_index, 0)) + 1
+		for item in plans[plan_index]["input"]:
+			inputs[item] = inputs.get(item, 0) + plans[plan_index]["input"][item]
 		completed += 1
+	var blocked = status if completed < max_jobs else ""
 	if completed > 0:
-		var output = {}
 		for id in recipe["output"]:
 			output[id] = int(recipe["output"][id]) * completed
 		status = "执行 %d 次 · 产出 %s\n用料：%s" % [completed, Data.amount_text(output), material_usage_text(recipe, uses)]
-	return {"count": completed, "uses": uses, "status": status}
+		if not blocked.is_empty():
+			status += "\n剩余批次：" + blocked
+	return {"count": completed, "uses": uses, "status": status, "inputs": inputs,
+		"outputs": output, "energy": completed * int(recipe.get("energy", 1)), "blocked": blocked}
 
 func simulate_tick(weather: Dictionary, traveling: bool, _reserve: int, available: Dictionary, traction_cost: int = -1) -> Dictionary:
 	# The preview and actual tick use the same deterministic calculation. Only
@@ -1143,18 +1150,23 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 		return
 	var outcome = simulate_tick(weather, traveling, reserve, inventory.duplicate(), traction_cost)
 	inventory = outcome["stock"]
+	var flows = {}
 	for car in cars:
 		car["temp"] = outcome["temps"][car["uid"]]
 	for uid in outcome["results"]:
 		modules[uid]["last"] = outcome["results"][uid]["status"]
 		if role(uid) == "production":
-			Queue.consume(modules[uid], int(outcome["results"][uid]["count"]))
+			var flow = outcome["results"][uid]
+			flow["recipe_name"] = recipe_for(uid)["name"]
+			flow["car_number"] = car_index(modules[uid]["car_uid"]) + 1
+			flows[uid] = flow
+			Queue.consume(modules[uid], int(flow["count"]))
 	clock += 1
 	advance_economy()
 	wetness = outcome["wet"]
 	icing = outcome["ice"]
 	crew_health = outcome["health"]
-	last_tick = {}
+	last_tick = {"flows": flows, "clock": clock}
 	for key in ["generated", "output", "traction", "wasted", "buffer_delta", "heated", "jobs", "industry"]:
 		last_tick[key] = outcome[key]
 	if crew_health <= 0:

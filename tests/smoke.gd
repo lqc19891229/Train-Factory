@@ -1168,7 +1168,29 @@ func test_layout():
 			break
 	check(not game.arrange_module(uid, dest) and m == snapshot, "full car atomic failure")
 
+func test_production_flow():
+	var game = new_game(36, true)
+	var uid = game.production_order().filter(func(id): return game.modules[id]["id"] == "material")[0]
+	var stock = {"iron_ore": 2, "coal": 1, "scrap": 2, "power": 10}
+	var mixed = game.run_jobs(uid, stock, 0, 3)
+	check(mixed.inputs == {"iron_ore": 2, "coal": 1, "scrap": 2}, "aggregate actual alternatives")
+	check(mixed.outputs == {"steel": 4} and mixed.energy == 4 and mixed.blocked == "缺少原料", "partial batch exposes blocker")
+	var stalled = game.run_jobs(uid, {"scrap": 2, "power": 0}, 0, 1)
+	check(stalled.inputs.is_empty() and stalled.outputs.is_empty() and stalled.blocked.contains("电力"), "no phantom cargo")
+	var calm = {"phase": 0, "name": "平静", "outside": 10, "rain": false, "freeze": false, "thaw": false}
+	game.apply_tick(calm, true, 0)
+	var snapshot = game.last_tick.duplicate(true)
+	game.preview_production(uid)
+	check(snapshot == game.last_tick and snapshot.flows[uid].count > 0, "forecast leaves history intact")
+	var path = "user://test_v019_flow.save"
+	var restored = new_game(77, true)
+	check(game.save_campaign(path) and restored.load_campaign(path) and restored.last_tick == snapshot, "persist actual flows")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	game.apply_tick(calm, false, 0)
+	check(game.last_tick.flows[uid].count == 0, "station clears previous production")
+
 func _initialize():
+	test_production_flow()
 	test_layout()
 	catalog_test()
 	weather_test()
@@ -1193,5 +1215,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.18 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.19 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

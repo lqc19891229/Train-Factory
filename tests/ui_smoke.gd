@@ -11,6 +11,14 @@ func run():
 	scene.game.persist_archive = false
 	scene.action("start", [36])
 	await process_frame
+	var machine = scene.game.production_order().filter(func(id): return scene.game.modules[id]["id"] == "material")[0]
+	scene.game.apply_tick({"phase": 0, "name": "平静", "outside": 10, "rain": false, "freeze": false, "thaw": false}, true, 0)
+	scene.select_module(machine)
+	await process_frame
+	assert(scene.game.last_tick.flows[machine].count > 0)
+	assert(scene.find_children("*", "Control", true, false).any(func(node): return node.get_script() == preload("res://scripts/production_flow.gd") and node.active))
+	scene.action("start", [36])
+	await process_frame
 	var layout_uid = scene.game.add_module("heater")
 	scene.select_module(layout_uid)
 	await process_frame
@@ -188,5 +196,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.18 UI SMOKE PASS")
+	print("V0.19 UI SMOKE PASS")
 	quit()

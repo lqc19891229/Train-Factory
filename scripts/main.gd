@@ -213,7 +213,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.18  /  车厢改装", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.19  /  工业物流", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -513,7 +513,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.18  ·  车厢改装 / %s" % phase_text
+	header_sub.text = "V0.19  ·  工业物流 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -890,6 +890,8 @@ func render_center():
 	grid.module_selected.connect(Callable(self, "select_module"), CONNECT_DEFERRED)
 	grid.placement_requested.connect(Callable(self, "place_selected"), CONNECT_DEFERRED)
 	box.add_child(grid)
+	if not game.last_tick.get("flows", {}).is_empty():
+		label(box, "上回合生产灯 · 绿 完工 / 黄 部分完工 / 红 停工 / 灰 待机", 13, MUTED)
 	var help = "点击模块查看详情；拖动或点空格移动。模块库设备可拖入或选中后点空格。"
 	if game.phase != "station":
 		help = "行驶中仅可查看模块、调整配方与工人。停站后才可改装。"
@@ -927,6 +929,14 @@ func render_center():
 		var recipe = game.recipe_for(uid)
 		label(line, "%s · %d人" % [recipe["name"], module["workers"]] if not recipe.is_empty() else module["last"], 13, MUTED)
 		button(line, "查看", "select_module", [uid], true, uid == selected_module_uid)
+		var flow = game.last_tick.get("flows", {}).get(uid, {})
+		if not flow.is_empty():
+			var summary = flow.status
+			if flow.count > 0:
+				summary = Data.amount_text(flow.inputs) + " → " + Data.amount_text(flow.outputs)
+				if not flow.blocked.is_empty():
+					summary += " · " + flow.blocked
+			label(queue, "上回合 · " + summary, 13, ACCENT if flow.count > 0 else GOLD)
 
 func render_energy():
 	var panel = card(center_content, ACCENT)
@@ -997,6 +1007,21 @@ func render_layout_tools(box: Control, uid: int):
 				caption += " 旋转"
 		button(choices, caption, "arrange_module", [uid, dest], not target.is_empty())
 
+func render_flow(parent: Node, title: String, result: Dictionary):
+	var running = result["count"] > 0
+	var color = ACCENT if running else GOLD
+	label(parent, title, 14, color)
+	var belt = preload("res://scripts/production_flow.gd").new()
+	belt.setup(running, color)
+	parent.add_child(belt)
+	if not running:
+		label(parent, result.get("status", "暂无安全行程可供预测"), 13, GOLD)
+		return
+	label(parent, "出库  " + Data.amount_text(result.inputs), 13, GOLD)
+	label(parent, "加工 %d 批 · 耗电 %d  →  入库 %s" % [result.count, result.energy, Data.amount_text(result.outputs)], 13, ACCENT)
+	if not result.blocked.is_empty():
+		label(parent, "剩余批次：" + result.blocked, 13, GOLD)
+
 func render_module_details():
 	if not game.modules.has(selected_module_uid):
 		var empty = card(center_content)
@@ -1050,6 +1075,9 @@ func render_module_details():
 	options.disabled = game.phase == "ended"
 	options.item_selected.connect(Callable(self, "recipe_changed").bind(uid))
 	box.add_child(options)
+	var history = game.last_tick.get("flows", {}).get(uid, {})
+	if not history.is_empty():
+		render_flow(box, "第 %d 回合实绩 · %02d 车 · %s" % [game.last_tick.clock, history.car_number, history.recipe_name], history)
 	render_material_plans(box, uid)
 	if role == "production":
 		render_queue(box, module, "train", game.phase != "ended")
@@ -1097,6 +1125,7 @@ func render_material_plans(parent: Node, uid: int):
 			detail += "\n    当前缺少 " + Data.amount_text(missing)
 		label(parent, detail, 13, ACCENT if missing.is_empty() else BAD)
 	var preview = game.preview_production(uid)
+	render_flow(parent, "下回合预测 · 物流示意", preview)
 	var count = int(preview["count"])
 	var workers = int(module["workers"])
 	var forecast = "下回合预计执行 %d / %d 次" % [count, workers]

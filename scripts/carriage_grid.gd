@@ -102,7 +102,15 @@ func _draw():
 			var vx = plate.position.x + 4 + vent * 5
 			draw_line(Vector2(vx, plate.position.y + 2), Vector2(vx, plate.end.y - 2), tint.darkened(0.35), 2)
 		var indicator = Color("#8ee7ab") if int(module["workers"]) > 0 or (spec.get("role", "") == "heater" and module.get("enabled", true)) else Color("#8d9699")
-		draw_circle(Vector2(plate.end.x - 5, plate.get_center().y), 2.8, indicator)
+		if not underground:
+			var flow = game.last_tick.get("flows", {}).get(uid, {})
+			if not flow.is_empty():
+				indicator = Color("#8ee7ab") if flow.count > 0 else Color("#ef8585")
+				if flow.status.begins_with("停靠") or flow.status.begins_with("计划完成"):
+					indicator = Color("#8d9699")
+				elif not flow.get("blocked", "").is_empty():
+					indicator = Color("#f5c675")
+		draw_circle(Vector2(plate.end.x - 6, plate.get_center().y), 3.6, indicator)
 		var font_size = mini(13, maxi(10, int(c * 0.27)))
 		var short_name = str(spec["tag"])
 		var compact = rect.size.x < 65
