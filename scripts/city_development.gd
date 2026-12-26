@@ -104,3 +104,28 @@ static func contribute(city: Dictionary, item: String, qty: int) -> bool:
 			city["products"].append(product)
 	city["development_progress"] = {}
 	return true
+
+# Derive the scene from persisted simulation data, never from animation time.
+static func district(city: Dictionary) -> Dictionary:
+	var stage = current(city)
+	var required = 0
+	var delivered = 0
+	for item in stage.get("needs", {}):
+		required += stage.needs[item]
+		delivered += stage.needs[item] - remaining(city, item)
+	var active = 0
+	var output = {}
+	for product in city.last_industry:
+		var amount = int(city.last_industry[product].output)
+		if amount > 0:
+			active += 1
+			output[product] = amount
+	var extracted = 0
+	for amount in city.get("last_extraction", {}).values():
+		extracted += amount
+	var health = city.survival.health
+	var stability = city.survival.stability
+	var recovery = "危机" if mini(health, stability) < 40 else ("繁荣" if city.development >= 3 and mini(health, stability) >= 85 and active > 0 else ("复苏" if city.development >= 2 else "起步"))
+	return {"level": city.development, "population": city.population, "kind": city.kind,
+		"delivered": delivered, "required": required, "active": active, "output": output,
+		"extracted": extracted, "orders": city.contracts.size(), "recovery": recovery}

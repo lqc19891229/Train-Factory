@@ -289,11 +289,14 @@ static func consume_and_produce(city: Dictionary, tick: int = -1):
 		tick = int(city["survival"]["next_tick"])
 	var market: Dictionary = city["market"]
 	var report = {}
+	city["last_extraction"] = {}
 	# Underground extraction and a small local grid are the NPC economy's sources.
 	for id in city["raw"]:
 		var local_limit = production_limit(city, id)
 		if int(market[id]) < local_limit:
+			var before = int(market[id])
 			market[id] = mini(local_limit, int(market[id]) + maxi(1, int(city["development"]) + (1 if Regions.matches(city, id, Data.ITEMS) else 0) - Survival.labor_penalty(city)))
+			city["last_extraction"][id] = int(market[id]) - before
 	# Background merchant purchases supply a small city budget, not player resources.
 	city["treasury"] = mini(1500, int(city["treasury"]) + maxi(8, 12 + 3 * int(city["development"]) - 3 * Survival.labor_penalty(city)))
 	# Conventional underground generators have limited capacity and consume fuel.

@@ -78,6 +78,9 @@ func _draw():
 			draw_arc(point, 13, 0, TAU, 32, Color("#f3bf70"), 3.0, true)
 		if id == selected:
 			draw_arc(point, 14, 0, TAU, 32, Color("#ffffff"), 2.0, true)
+		var built = game.world_stations[id].development_completed.size()
+		for stage in range(built):
+			draw_rect(Rect2(point + Vector2(-8 + stage * 6, -21), Vector2(4, 5)), Color("#ffce80"))
 		var caption = "首" if id == game.CAPITAL_ID else ("港" if id == "start" else ("枢" if id == "goal" else id))
 		if map_font:
 			draw_string(map_font, point + Vector2(-12, 25), caption, HORIZONTAL_ALIGNMENT_CENTER, 24, 13, Color.WHITE)

@@ -1808,9 +1808,25 @@ func route_cost(index: int) -> int:
 func can_depart(index: int) -> bool:
 	return phase == "station" and index >= 0 and index < routes.size() and traction_draw() <= engine_output() and forecast_route(index)["safe"]
 
+func city_snapshot(city: Dictionary) -> Dictionary:
+	var quotes = {}
+	for item in city.raw + city.products:
+		if item != "power" and market_available(city.id, item) > 0:
+			quotes[item] = market_quote(city.id, item, 1, true)
+	return {"clock": clock, "population": city.population, "level": city.development,
+		"stability": city.survival.stability, "quotes": quotes}
+
+func city_changes(city: Dictionary) -> String:
+	var old = city.get("departure_snapshot", {})
+	if old.is_empty():
+		return ""
+	return "距上次离站 %d 回合 · 人口 %+d · 稳定度 %+d · 发展等级 %+d" % [
+		clock - old.clock, city.population - old.population, city.survival.stability - old.stability, city.development - old.level]
+
 func depart(index: int):
 	if not can_depart(index):
 		return
+	station["departure_snapshot"] = city_snapshot(station)
 	var route = routes[index]
 	travel_schedule = route_schedule(index)
 	destination = route["station"]
@@ -1851,6 +1867,8 @@ func arrive():
 	extra_gather = 0
 	phase = "station"
 	record("抵达 %s。可补给、采集、交易与交付订单。" % station["name"])
+	if station.has("departure_snapshot"):
+		record(city_changes(station))
 	generate_routes()
 	service_logistics()
 

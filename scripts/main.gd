@@ -214,7 +214,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.22  /  生产管理", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.23  /  城邦复兴", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -519,7 +519,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.22  ·  生产管理 / %s" % phase_text
+	header_sub.text = "V0.23  ·  城邦复兴 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -652,8 +652,14 @@ func render_left():
 func render_station():
 	var st = card(left_content)
 	label(st, game.station["name"], 21)
+	var skyline = preload("res://scripts/city_view.gd").new()
+	skyline.setup(game.station)
+	skyline.custom_minimum_size.y = 98
+	st.add_child(skyline)
 	label(st, game.station["kind"] + " · " + str(game.station.get("faction", "铁路联盟")) + "\n" + game.station["desc"], 14, MUTED)
 	label(st, "%s · 人口%d · 发展等级%d" % [game.station["city_type"], game.station["population"], game.station["development"]], 14, ACCENT)
+	if game.station.has("departure_snapshot"):
+		label(st, game.city_changes(game.station), 13, GOLD)
 	button(st, "查看城邦发展", "open_development", [game.station["id"]], true, true)
 	label(st, "民生：%s · 健康%d · 稳定度%d · 居住%d/%d" % [Survival.status(game.station), game.station["survival"]["health"], game.station["survival"]["stability"], game.station["population"], Survival.housing(game.station)], 13, BAD if Survival.status(game.station) != "稳定" else ACCENT)
 	button(st, "人口、民生与产业需求", "open_economy", [game.station["id"]])
@@ -778,6 +784,7 @@ func render_world_map():
 	for id in target["products"]:
 		products.append(Data.item_name(id))
 	label(box, "特色产业：" + " / ".join(products) + " · NPC库存按时钟发展", 13, ACCENT)
+	label(box, "地图节点上方的金色标记代表已完成的援建阶段。", 12, MUTED)
 	button(box, "查看发展路线", "open_development", [selected_station_id], true, true)
 	var milestone = game.city_development(selected_station_id)
 	label(box, "下一里程碑：" + str(milestone.get("name", "全部完成")), 14, GOLD)
@@ -1988,6 +1995,31 @@ func render_logistics():
 	if game.shipments.is_empty():
 		label(center_content, "暂无运输计划。", 14, MUTED)
 
+func render_city_scene(parent: Node, city: Dictionary):
+	var scene = preload("res://scripts/city_view.gd").new()
+	scene.name = "CityPanorama"
+	scene.setup(city)
+	parent.add_child(scene)
+	var d = scene.district
+	label(parent, "%s · %s · 开工 %d/%d · 当前合同 %d" % [city.region_name, d.recovery, d.active, city.products.size(), d.orders], 14, ACCENT)
+	label(parent, "左起为地标、住宅、工坊和市场。亮窗表示入住比例，摊位与货车表示合同需求。", 12, MUTED)
+	if d.required > 0:
+		label(parent, "在建 · %s  %d/%d" % [Development.current(city).name, d.delivered, d.required], 14, GOLD)
+	if not city.development_completed.is_empty():
+		label(parent, "已建成 · " + " / ".join(city.development_completed), 14, ACCENT)
+	if city.survival.last_tick >= 0:
+		label(parent, "第 %d 回合 · 采集 %d 件 · 工坊产出 %s" % [city.survival.last_tick, d.extracted, Data.amount_text(d.output) if not d.output.is_empty() else "暂无"], 13, MUTED)
+	if city.has("departure_snapshot"):
+		label(parent, game.city_changes(city), 14, GOLD)
+	var quotes = game.city_snapshot(city).quotes
+	var prior = city.get("departure_snapshot", {}).get("quotes", {})
+	var offers: Array[String] = []
+	for item in quotes:
+		var delta = " (%+d)" % (quotes[item] - prior[item]) if prior.has(item) else ""
+		offers.append("%s %dC%s ×%d" % [Data.item_name(item), quotes[item], delta, game.market_available(city.id, item)])
+	label(parent, "本地货源 · 首件买价（较上次离站）× 可购数量", 13, GOLD)
+	label(parent, " / ".join(offers) if not offers.is_empty() else "暂无可购本地产品", 13, MUTED)
+
 func render_development():
 	section(center_content, "区域发展 · 独立城邦")
 	label(center_content, "各城邦自主经营；玩家在实际停靠时投入建设物资，逐级解锁产业和提高产能。建设物资无贸易收入，完成里程碑获得2声望。", 13, MUTED)
@@ -2007,6 +2039,7 @@ func render_development():
 	var top = card(center_content, GOLD)
 	label(top, city["name"], 22, GOLD)
 	label(top, "%s · 发展等级 %d/4 · 人口 %d/%d" % [city["city_type"], city["development"], city["population"], Survival.housing(city)], 15, ACCENT)
+	render_city_scene(top, city)
 	label(top, "每完成阶段增加50居住容量；人口随实际民生供给增长，不再自动增加。", 13, MUTED)
 	var products = []
 	for item in city["products"]:
@@ -2047,10 +2080,22 @@ func render_development():
 		elif not completed:
 			label(panel, "建设需求：" + Data.amount_text(stage["needs"]), 13, MUTED)
 	section(center_content, "区域进度")
+	label(center_content, "繁荣需要等级 3 以上、健康与稳定度均达 85，且最近有工坊产出。健康或稳定度低于 40 标为危机。", 13, MUTED)
+	for region in range(Regions.NAMES.size()):
+		var population = 0
+		var active = 0
+		var orders = 0
+		for node in game.world_stations.values():
+			if node.region == region:
+				var district = Development.district(node)
+				population += district.population
+				active += district.active
+				orders += district.orders
+		label(center_content, "%s · %d 人 · %d 间开工 · %d 份合同" % [Regions.NAMES[region], population, active, orders], 13, ACCENT)
 	for id in ids:
 		var other = game.world_stations[id]
 		var row = hbox(center_content)
-		label(row, "%s · Lv.%d · %s" % [other["name"], other["development"], game.city_development(id).get("name", "发展完成")], 13)
+		label(row, "%s · Lv.%d · %s · %s" % [other["name"], other["development"], Development.district(other).recovery, game.city_development(id).get("name", "发展完成")], 13)
 		spacer(row)
 		button(row, "查看", "open_development", [id])
 

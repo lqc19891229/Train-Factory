@@ -119,11 +119,13 @@ func run():
 	scene.action("open_development", [capital])
 	await process_frame
 	assert(scene.center_mode == "development")
+	assert(scene.find_child("CityPanorama", true, false).district.level == 1)
 	# Test fixture supplies one actual item; UI action must consume it and save partial progress.
 	scene.game.inventory["structure"] = 1
 	scene.action("contribute_development", [capital, "structure", 1])
 	await process_frame
 	assert(scene.game.station["development_progress"]["structure"] == 1 and scene.game.stock("structure") == 0)
+	assert(scene.find_child("CityPanorama", true, false).district.delivered == 1)
 	var request = scene.game.development_request_id(capital, "structure")
 	scene.action("open_plan", [capital, request])
 	await process_frame
@@ -227,5 +229,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.22 UI SMOKE PASS")
+	print("V0.23 UI SMOKE PASS")
 	quit()
