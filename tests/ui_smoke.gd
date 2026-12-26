@@ -28,6 +28,15 @@ func run():
 	assert(scene.game.modules[machine].level == 2)
 	scene.action("start", [36])
 	await process_frame
+	scene.action("center_mode", ["dispatch"])
+	scene.action("rule_item", ["steel"])
+	scene.action("set_stock_rule", ["steel", 12, false])
+	scene.action("set_dispatch", [machine, true, 2])
+	await process_frame
+	assert(scene.game.stock_targets.steel == 12 and scene.game.modules[machine].auto_stock)
+	scene.action("start", [36])
+	await process_frame
+	assert(scene.game.stock_targets.is_empty())
 	var layout_uid = scene.game.add_module("heater")
 	scene.select_module(layout_uid)
 	await process_frame
@@ -218,5 +227,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.21 UI SMOKE PASS")
+	print("V0.22 UI SMOKE PASS")
 	quit()

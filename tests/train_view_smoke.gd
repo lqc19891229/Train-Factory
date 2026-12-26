@@ -47,5 +47,5 @@ func run():
 		view._process(5.0)
 		assert(view.docked and view.speed == 0.0 and is_equal_approx(view.scroll_offset - offset, braking_distance))
 		await process_frame
-	print("V0.21 TRAIN VIEW PASS")
+	print("V0.22 TRAIN VIEW PASS")
 	quit()

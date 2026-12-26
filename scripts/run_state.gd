@@ -58,6 +58,8 @@ var wetness = 0
 var icing = 0
 var crew_health = 100
 var last_tick: Dictionary = {}
+var stock_targets: Dictionary = {}
+var stock_floors: Dictionary = {}
 var fatal_position: Variant = null
 var fatal_weather: Dictionary = {}
 var outposts: Dictionary = {}
@@ -132,6 +134,8 @@ func start(seed_override: int = -1, origin: String = "standard"):
 	icing = 0
 	crew_health = 100
 	last_tick.clear()
+	stock_targets.clear()
+	stock_floors.clear()
 	fatal_position = null
 	fatal_weather.clear()
 	rep = 0
@@ -502,11 +506,77 @@ func uninstall_module(uid: int) -> bool:
 	record("拆卸 %s #%d，设备已回到模块库，工人已释放。" % [Data.MODULES[module["id"]]["name"], uid])
 	return true
 
+func set_stock_rule(item: String, qty: int, floor_only: bool = false):
+	if phase == "ended" or qty < 0 or qty > 999 or not Data.ITEMS.has(item) or item == "power":
+		return
+	if not floor_only and item not in Data.MATERIALS and item not in Data.GOODS:
+		return
+	var rules = stock_floors if floor_only else stock_targets
+	if qty == 0:
+		rules.erase(item)
+	else:
+		rules[item] = qty
+
+func set_dispatch(uid: int, auto: bool, priority: int):
+	if phase == "ended" or not modules.has(uid) or role(uid) != "production" or modules[uid].car_uid == -1:
+		return
+	modules[uid]["auto_stock"] = auto
+	modules[uid]["priority"] = clampi(priority, 0, 2)
+
+func dispatch_rank(uid: int) -> int:
+	var m = modules[uid]
+	var rank = int(m.get("priority", 1))
+	if not m.get("queue", []).is_empty():
+		rank += 3 if m.queue[0].key.begins_with("stock:") else 6
+	return rank
+
+# Probe copies only. All machines see the stock left by earlier machines this tick.
+func auto_choice(uid: int, available: Dictionary, reserve: int) -> Dictionary:
+	var best = {}
+	var largest = 0
+	var failure = 0
+	for index in range(Data.MODULES[modules[uid].id].recipes.size()):
+		var recipe = recipe_for(uid, index)
+		for item in recipe.output:
+			var gap = int(stock_targets.get(item, 0)) - int(available.get(item, 0))
+			if gap <= largest:
+				continue
+			var test = _execute_recipe_once(recipe, Data.material_plans(recipe), -1, available.duplicate(), reserve)
+			if test < 0:
+				failure = test
+				continue
+			largest = gap
+			best = {"index": index, "limit": ceili(float(gap) / recipe.output[item])}
+	if best.is_empty():
+		best["status"] = job_failure(failure) if failure < 0 else "自动待机 · 目标已满足或未设置"
+	return best
+
+func job_failure(code: int) -> String:
+	match code:
+		-1: return "缺少原料"
+		-2: return "功率预算或电力不足"
+		-3: return "储电容量不足 · 停止发电"
+		-5: return "原料已达保底 · 暂停生产"
+	return "货舱已满 · 暂停生产"
+
 func production_order() -> Array[int]:
 	var result: Array[int] = []
 	for car in cars:
 		for module in modules_in_car(car["uid"]):
 			result.append(int(module["uid"]))
+	# Stable insertion: ties retain physical order. Keep utility slots unchanged.
+	var machines: Array[int] = []
+	for uid in result:
+		if role(uid) == "production":
+			var at = machines.size()
+			while at > 0 and dispatch_rank(machines[at - 1]) < dispatch_rank(uid):
+				at -= 1
+			machines.insert(at, uid)
+	var cursor = 0
+	for i in range(result.size()):
+		if role(result[i]) == "production":
+			result[i] = machines[cursor]
+			cursor += 1
 	return result
 
 func city_development(id: String) -> Dictionary:
@@ -685,12 +755,12 @@ func extend_stop():
 	gather_left += 1
 	record("延长一次停靠作业，支付 6C。剩余采集 %d 次。" % gather_left)
 
-func recipe_for(uid: int) -> Dictionary:
+func recipe_for(uid: int, index: int = -1) -> Dictionary:
 	var module = modules[uid]
 	var recipes: Array = Data.MODULES[module["id"]]["recipes"]
 	if recipes.is_empty():
 		return {}
-	var recipe: Dictionary = industrial_recipe(uid, module["recipe"])
+	var recipe: Dictionary = industrial_recipe(uid, module["recipe"] if index < 0 else index)
 	for id in unlocked_techs:
 		if Data.TECHS[id]["module"] == module["id"]:
 			var efficient = recipe.duplicate(true)
@@ -724,7 +794,7 @@ func set_material_mode(uid: int, mode: int):
 func missing_materials(inputs: Dictionary) -> Dictionary:
 	var missing = {}
 	for id in inputs:
-		var deficit = int(inputs[id]) - stock(id)
+		var deficit = int(inputs[id]) - maxi(0, stock(id) - int(stock_floors.get(id, 0)))
 		if deficit > 0:
 			missing[id] = deficit
 	return missing
@@ -1052,9 +1122,12 @@ func wait_station():
 		advance_station()
 
 func _execute_recipe_once(recipe: Dictionary, plans: Array, mode: int, available: Dictionary, reserve: int) -> int:
-	var plan_index = _choose_material_plan(plans, mode, available)
+	var usable = available if stock_floors.is_empty() else available.duplicate()
+	for item in stock_floors:
+		usable[item] = maxi(0, int(available.get(item, 0)) - stock_floors[item])
+	var plan_index = _choose_material_plan(plans, mode, usable)
 	if plan_index < 0:
-		return -1
+		return -5 if not stock_floors.is_empty() and _choose_material_plan(plans, mode, available) >= 0 else -1
 	var energy = int(recipe.get("energy", 1))
 	if energy > 0 and int(available.get("power", 0)) - reserve < energy:
 		return -2
@@ -1075,8 +1148,20 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 	var recipe = recipe_for(uid)
 	if not Queue.ready(module, Queue.stages(modules)):
 		return {"count": 0, "uses": {}, "status": "上游工序尚未完成"}
-	max_jobs = Queue.limit(module, max_jobs)
-	if module.get("queue_mode", false) and max_jobs == 0 and module.get("queue", []).is_empty():
+	var mode = int(module["material_mode"])
+	var index = int(module.recipe)
+	var automatic = module.get("auto_stock", false) and module.get("queue", []).is_empty()
+	if automatic:
+		var choice = auto_choice(uid, available, reserve)
+		if not choice.has("index"):
+			return {"count": 0, "uses": {}, "status": choice.status}
+		index = choice.index
+		recipe = recipe_for(uid, index)
+		mode = -1
+		max_jobs = mini(max_jobs, choice.limit)
+	else:
+		max_jobs = Queue.limit(module, max_jobs)
+	if not automatic and module.get("queue_mode", false) and max_jobs == 0 and module.get("queue", []).is_empty():
 		return {"count": 0, "uses": {}, "status": "计划完成 · 待机"}
 	var plans = Data.material_plans(recipe)
 	var uses = {}
@@ -1085,9 +1170,9 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 	var inputs = {}
 	var output = {}
 	for _worker in range(max_jobs):
-		var plan_index = _execute_recipe_once(recipe, plans, int(module["material_mode"]), available, reserve)
+		var plan_index = _execute_recipe_once(recipe, plans, mode, available, reserve)
 		if plan_index < 0:
-			status = "缺少原料" if plan_index == -1 else ("功率预算或电力不足" if plan_index == -2 else ("储电容量不足 · 停止发电" if plan_index == -3 else "货舱已满 · 暂停生产"))
+			status = job_failure(plan_index)
 			break
 		uses[plan_index] = int(uses.get(plan_index, 0)) + 1
 		for item in plans[plan_index]["input"]:
@@ -1100,7 +1185,7 @@ func run_jobs(uid: int, available: Dictionary, reserve: int, max_jobs: int) -> D
 		status = "执行 %d 次 · 产出 %s\n用料：%s" % [completed, Data.amount_text(output), material_usage_text(recipe, uses)]
 		if not blocked.is_empty():
 			status += "\n剩余批次：" + blocked
-	return {"count": completed, "uses": uses, "status": status, "inputs": inputs,
+	return {"recipe_index": index, "recipe_name": recipe.name, "count": completed, "uses": uses, "status": status, "inputs": inputs,
 		"outputs": output, "energy": completed * int(recipe.get("energy", 1)), "blocked": blocked}
 
 func simulate_tick(weather: Dictionary, traveling: bool, _reserve: int, available: Dictionary, traction_cost: int = -1) -> Dictionary:
@@ -1169,7 +1254,7 @@ func simulate_tick(weather: Dictionary, traveling: bool, _reserve: int, availabl
 		var result = run_jobs(uid, available, maxi(0, int(available["power"]) - budget), workers)
 		results[uid] = result
 		jobs += int(result["count"])
-		industrial_energy += int(result["count"]) * int(recipe_for(uid)["energy"])
+		industrial_energy += int(result.get("energy", 0))
 		# Each running job releases a small, bounded heat credit, never electricity.
 		temps[car_uid] = minf(24.0, float(temps[car_uid]) + 1.5 * int(result["count"]))
 	var coldest = 24.0
@@ -1214,7 +1299,7 @@ func apply_tick(weather: Dictionary, traveling: bool, reserve: int, traction_cos
 		if role(uid) == "production":
 			var flow = outcome["results"][uid]
 			flow["capacity"] = batch_capacity(uid)
-			flow["recipe_name"] = recipe_for(uid)["name"]
+			flow["recipe_name"] = flow.get("recipe_name", recipe_for(uid)["name"])
 			flow["car_number"] = car_index(modules[uid]["car_uid"]) + 1
 			flows[uid] = flow
 			Queue.consume(modules[uid], int(flow["count"]))
@@ -1699,6 +1784,14 @@ func queue_contract(city_id: String, id: int, location: String = "train") -> boo
 	for stage in plan["steps"]:
 		var module = target_modules[stage["uid"]]
 		Queue.enqueue(module, stage["recipe"], stage["mode"], stage["jobs"], key, stage["stage"])
+		if location == "train":
+			var tasks = module.queue
+			var task = tasks.pop_back()
+			var at = tasks.size()
+			while at > 0 and tasks[at - 1].key.begins_with("stock:"):
+				at -= 1
+			tasks.insert(at, task)
+			Queue.activate(module)
 	record("多级生产计划：%s · %d 道工序 / %d 批" % [Data.item_name(order["item"]), plan["steps"].size(), plan["total_jobs"]])
 	return true
 
@@ -1774,7 +1867,7 @@ func save_campaign(path: String = SAVE_PATH) -> bool:
 	if phase != "station":
 		record("仅可在安全停靠站保存经营进度。")
 		return false
-	var data = {"version": 17, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
+	var data = {"version": 17, "stock_targets": stock_targets, "stock_floors": stock_floors, "station_id": station["id"], "nodes": world.nodes, "edges": world.edges,
 		"front_offset": world.front_offset, "cities": world_stations, "rng_state": rng.state, "bases": {}}
 	for key in SAVE_FIELDS:
 		data[key] = get(key)
@@ -1807,6 +1900,8 @@ func load_campaign(path: String = SAVE_PATH) -> bool:
 			return false
 	for key in SAVE_FIELDS:
 		set(key, data[key])
+	stock_targets = data.get("stock_targets", {})
+	stock_floors = data.get("stock_floors", {})
 	if not unlocked_blueprints.has("rolling"):
 		unlocked_blueprints.append("rolling")
 	rail_cache.clear()

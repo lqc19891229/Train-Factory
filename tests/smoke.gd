@@ -1228,7 +1228,64 @@ func test_industrial_building():
 	game.credits = 0
 	check(not game.upgrade_machine(mill) and not game.extend_car(game.cars[1].uid, "length"), "reject unaffordable changes")
 
+func test_dispatch():
+	var game = new_game(36, true)
+	var chem = module_uid(game, "chemical")
+	var steel = module_uid(game, "material")
+	var stock = {"power": 30, "quartz": 4, "crude": 4, "ice": 2}
+	game.set_dispatch(chem, true, 2)
+	game.set_stock_rule("glass", 1)
+	game.set_stock_rule("water", 3)
+	game.set_stock_rule("ice", 2, true)
+	var flow = game.run_jobs(chem, stock, 0, 3)
+	check(flow.count == 1 and flow.recipe_index == 1 and stock.glass == 1 and stock.ice == 2, "switch to feasible target and stop")
+	check(game.run_jobs(chem, stock, 0, 3).status.contains("保底"), "reserve is protected")
+	game.set_stock_rule("ice", 0, true)
+	flow = game.run_jobs(chem, stock, 0, 3)
+	check(flow.count == 2 and stock.water == 4 and game.modules[chem].recipe == 0, "whole batches without editing manual recipe")
+	check(game.run_jobs(chem, stock, 0, 3).count == 0, "idle at target")
+	stock.glass = 0
+	check(game.run_jobs(chem, stock, 0, 3).count == 1, "resume after consumption")
+	stock = {"power": 10, "ice": 1, "wood": game.cargo_capacity() - 1}
+	check(game.run_jobs(chem, stock, 0, 1).status.contains("货舱") and stock.ice == 1, "full cargo stops net growth")
+	stock.wood -= 1
+	check(game.run_jobs(chem, stock, 0, 1).count == 1, "space restored")
+	game.set_stock_rule("scrap", 2, true)
+	game.set_stock_rule("steel", 2)
+	game.set_dispatch(steel, true, 0)
+	var other = game.add_module("material")
+	check(game.arrange_module(other, game.cars[1].uid), "second producer installed")
+	game.set_dispatch(other, true, 2)
+	game.inventory.steel = 0
+	game.inventory.scrap = 4
+	game.inventory.iron_ore = 0
+	game.inventory.ice = 2
+	game.inventory.water = 0
+	var calm = {"phase": 0, "name": "平静", "outside": 10, "rain": false, "freeze": false, "thaw": false}
+	var before = game.inventory.duplicate()
+	var predicted = game.simulate_tick(calm, true, 0, before.duplicate())
+	check(game.inventory == before and predicted.results[other].count == 1 and predicted.results[steel].count == 0, "priority, preview isolation and shared target")
+	game.apply_tick(calm, true, 0)
+	check(game.last_tick.flows[chem].recipe_name == "融冰净水" and game.inventory == predicted.stock, "actual recipe and forecast agree")
+	var path = "user://dispatch_test_22.save"
+	var saved = new_game(77, true)
+	check(game.save_campaign(path) and saved.load_campaign(path) and saved.stock_targets == game.stock_targets and saved.stock_floors == game.stock_floors and saved.modules[other].priority == 2, "persist dispatch")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+	var orders = new_game(36)
+	orders.inventory.structure = 0
+	orders.inventory.steel = 16
+	orders.inventory.polymer = 8
+	var assembly = module_uid(orders, "assembly")
+	orders.set_dispatch(assembly, true, 0)
+	check(orders.queue_stock("structure", 1), "initial stock queue")
+	var oid = orders.station.order.id
+	orders.accept_contract("start", oid)
+	check(orders.queue_contract("start", oid), "contract can preempt stock")
+	var tasks = orders.modules[assembly].queue
+	check(tasks.size() == 2 and not tasks[0].key.begins_with("stock:") and tasks[1].key.begins_with("stock:"), "contract ahead of preserved stock queue")
+
 func _initialize():
+	test_dispatch()
 	test_industrial_building()
 	test_production_flow()
 	test_layout()
@@ -1255,5 +1312,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.21 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.22 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

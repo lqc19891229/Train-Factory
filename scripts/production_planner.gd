@@ -183,6 +183,10 @@ static func plan_order(game, city_id: String, order: Dictionary, location: Strin
 				if task["key"] == key:
 					queued = true
 	var available: Dictionary = owner.inventory.duplicate()
+	if on_train:
+		for resource in game.stock_floors:
+			if resource != item:
+				available[resource] = maxi(0, int(available.get(resource, 0)) - game.stock_floors[resource])
 	# Existing queue inputs are a conservative claim against current stock.
 	# Their future outputs are not treated as already available.
 	for module in owner.modules.values():

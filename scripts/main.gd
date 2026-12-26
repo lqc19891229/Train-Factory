@@ -17,6 +17,7 @@ var plan_id = -1
 var plan_location = "train"
 var economy_city = Development.CAPITAL
 var order_filter = "all"
+var rule_item = "steel"
 var stock_item = "structure"
 var stock_target = 5
 var stock_location = "train"
@@ -213,7 +214,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.21  /  动态行程", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.22  /  生产管理", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -253,6 +254,10 @@ func action(method: String, args: Array):
 	if method == "order_filter":
 		order_filter = str(args[0])
 		refresh(true)
+		return
+	if method == "rule_item":
+		rule_item = args[0]
+		refresh()
 		return
 	if method == "stock_select":
 		match str(args[0]):
@@ -514,7 +519,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.21  ·  动态行程 / %s" % phase_text
+	header_sub.text = "V0.22  ·  生产管理 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -812,7 +817,7 @@ func render_center():
 	var navigation = hbox(center_content)
 	button(navigation, "铁路地图", "center_mode", ["map"], true, center_mode in ["map", "infrastructure"])
 	button(navigation, "城邦发展", "open_development", [development_city], true, center_mode == "development")
-	button(navigation, "工业合同", "center_mode", ["orders"], true, center_mode in ["orders", "plan", "economy", "stock", "survival"])
+	button(navigation, "工业合同", "center_mode", ["orders"], true, center_mode in ["orders", "plan", "economy", "stock", "dispatch", "survival"])
 	button(navigation, "物流", "center_mode", ["logistics"], true, center_mode in ["logistics", "network"])
 	var management = hbox(center_content)
 	button(management, "车厢管理", "center_mode", ["module"], true, center_mode in ["module", "car", "build"])
@@ -827,6 +832,9 @@ func render_center():
 		return
 	if center_mode == "economy":
 		render_economy()
+		return
+	if center_mode == "dispatch":
+		render_dispatch()
 		return
 	if center_mode == "stock":
 		render_stock_plan()
@@ -919,8 +927,9 @@ func render_center():
 	# Compact production order across the whole train, including other carriages.
 	var queue = card(center_content)
 	render_industry_summary(queue)
+	button(queue, "全列生产管理", "center_mode", ["dispatch"], true, true)
 	label(queue, "生产执行顺序", 16, ACCENT)
-	label(queue, "引擎供给牵引后按配额供暖和生产；同类设备按车头到车尾、车厢内从左到右结算。", 13, MUTED)
+	label(queue, "引擎供给牵引后按配额供暖和生产；合同优先，其次备货，同优先级按车厢与布局顺序结算。", 13, MUTED)
 	var order: Array = []
 	for role_name in ["generator", "heater", "production", "insulation", "storage", "icebreaker"]:
 		for uid in game.production_order():
@@ -1094,6 +1103,9 @@ func render_module_details():
 		if Data.UPGRADES.has(level):
 			var gain = "产能 +1 批" if level == 1 or module.id == "recovery" else "每批产出 +1"
 			button(box, "升级 · " + gain + " · " + Data.cost_text(Data.UPGRADES[level]), "upgrade_machine", [uid], game.can_upgrade_machine(uid))
+	if module.get("auto_stock", false):
+		label(box, "自动补产已开启 · 队列空闲时由库存规则选择配方和用料。", 13, GOLD)
+		button(box, "管理自动补产", "center_mode", ["dispatch"])
 	var workers = hbox(box)
 	label(workers, "工人 %d / %d" % [module["workers"], spec["slots"]], 15)
 	button(workers, "−", "adjust_worker", [uid, -1], game.phase != "ended" and int(module["workers"]) > 0)
@@ -1161,12 +1173,12 @@ func render_material_plans(parent: Node, uid: int):
 			detail += "\n    当前缺少 " + Data.amount_text(missing)
 		label(parent, detail, 13, ACCENT if missing.is_empty() else BAD)
 	var preview = game.preview_production(uid)
-	render_flow(parent, "下回合预测 · 物流示意", preview)
+	render_flow(parent, "下回合预测 · " + preview.get("recipe_name", "物流示意"), preview)
 	var count = int(preview["count"])
 	var workers = game.batch_capacity(uid)
 	var forecast = "下回合预计执行 %d / %d 次" % [count, workers]
 	if count > 0:
-		forecast += " · " + game.material_usage_text(recipe, preview["uses"])
+		forecast += " · " + game.material_usage_text(game.recipe_for(uid, preview.get("recipe_index", -1)), preview["uses"])
 	label(parent, forecast + "\n（含天气、引擎、供暖、上游供耗及引擎功率配额；停靠时按首条安全线路预估）", 13, MUTED if count == workers or workers == 0 else GOLD)
 
 func render_cost(parent: Node, cost: Dictionary):
@@ -1464,8 +1476,58 @@ func render_plan_detail(panel: Node, plan: Dictionary, location: String):
 		if not shopping["unavailable"].is_empty():
 			label(panel, "市场仍缺：%s · 需采集、生产或调拨" % Data.amount_text(shopping["unavailable"]), 13, BAD)
 
+func render_dispatch():
+	section(center_content, "全列生产管理")
+	button(center_content, "返回一次性备货", "center_mode", ["stock"])
+	var panel = card(center_content, GOLD)
+	label(panel, "① 设定库存规则", 16, GOLD)
+	label(panel, "目标只对自动设备生效。保底限制全列生产用料，不限制交易、建造或基地。设为 0 删除规则。", 13, MUTED)
+	var items = Data.MATERIALS + Data.GOODS + Data.RAW
+	var picker = OptionButton.new()
+	for id in items:
+		picker.add_item("%s · 库存 %d" % [Data.item_name(id), game.stock(id)])
+	picker.select(items.find(rule_item))
+	picker.item_selected.connect(func(i): action("rule_item", [items[i]]), CONNECT_DEFERRED)
+	panel.add_child(picker)
+	var editable = game.phase != "ended"
+	for floor_only in [false, true]:
+		if not floor_only and rule_item in Data.RAW:
+			continue
+		var rules = game.stock_floors if floor_only else game.stock_targets
+		var qty = int(rules.get(rule_item, 0))
+		var row = hbox(panel, 4)
+		label(row, ("保底 " if floor_only else "目标 ") + str(qty), 14, ACCENT)
+		for change in [-5, -1, 1, 5]:
+			button(row, "%+d" % change, "set_stock_rule", [rule_item, clampi(qty + change, 0, 999), floor_only], editable and (qty > 0 if change < 0 else qty < 999))
+		button(row, "清零", "set_stock_rule", [rule_item, 0, floor_only], editable and qty > 0)
+	for id in items:
+		if game.stock_targets.has(id) or game.stock_floors.has(id):
+			button(panel, "%s · 现有 %d / 目标 %d / 保底 %d" % [Data.item_name(id), game.stock(id), game.stock_targets.get(id, 0), game.stock_floors.get(id, 0)], "rule_item", [id])
+	var machines = card(center_content, ACCENT)
+	label(machines, "② 选择自动设备与优先级", 16, ACCENT)
+	label(machines, "合同优先，其次为一次性备货，再按设备优先级和车厢顺序。自动设备每回合选择可生产且缺口最大的配方，整批补足后待机。", 13, MUTED)
+	for uid in game.production_order():
+		if game.role(uid) != "production":
+			continue
+		var m = game.modules[uid]
+		var auto = m.get("auto_stock", false)
+		var priority = int(m.get("priority", 1))
+		var state = "自动补产" if auto else "手动"
+		if not m.get("queue", []).is_empty():
+			state = "备货排产" if m.queue[0].key.begins_with("stock:") else "合同排产"
+		elif m.get("queue_mode", false) and not auto:
+			state = "队列结束"
+		label(machines, "%02d车 · %s #%d · %d人 · %s" % [game.car_index(m.car_uid) + 1, Data.MODULES[m.id].name, uid, m.workers, state], 14)
+		var row = hbox(machines, 4)
+		button(row, "关闭自动" if auto else "开启自动", "set_dispatch", [uid, not auto, priority], editable, auto)
+		for level in range(3):
+			button(row, ["低", "中", "高"][level], "set_dispatch", [uid, auto, level], editable, level == priority)
+		button(row, "详情", "select_module", [uid])
+		label(machines, m.last, 13, MUTED)
+
 func render_stock_plan():
 	section(center_content, "自主备货 · 按目标库存生产")
+	button(center_content, "全列生产管理 · 自动补产与原料保底", "center_mode", ["dispatch"], true, true)
 	button(center_content, "返回合同终端", "center_mode", ["orders"])
 	var panel = card(center_content, GOLD)
 	var choices = Data.MATERIALS + Data.GOODS
