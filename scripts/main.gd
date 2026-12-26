@@ -214,7 +214,7 @@ func build_ui():
 	var header = hbox(root, 16)
 	var logo = vbox(header, 1)
 	label(logo, "列车工厂", 28, Color("#e5eadf"), false)
-	header_sub = label(logo, "TRAIN FACTORY V0.24  /  车厢升级", 13, GOLD, false)
+	header_sub = label(logo, "TRAIN FACTORY V0.24.1  /  专业车厢", 13, GOLD, false)
 	spacer(header)
 	header_stats = label(header, "", 17, TEXT, false)
 	header_stats.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -519,7 +519,7 @@ func refresh(reset_scroll: bool = false):
 		phase_text = "行驶 / 生产"
 	elif game.phase == "ended":
 		phase_text = "经营结算"
-	header_sub.text = "V0.24  ·  车厢升级 / %s" % phase_text
+	header_sub.text = "V0.24.1  ·  专业车厢 / %s" % phase_text
 	header_stats.text = "%dC · 蓄电%d/%d · 健康%d%% · 时钟%d" % [game.credits, game.stock("power"), game.power_capacity(), game.crew_health, game.clock]
 	var scene_title = "停靠：%s · %s" % [game.station.get("name", ""), game.station.get("kind", "")]
 	if game.phase == "travel":
@@ -902,6 +902,7 @@ func render_center():
 	label(box, "本车 %.1f°C · %s" % [temp, "冻结停产" if temp < -20 else ("低温降效" if temp < 0 else "正常运行")], 16, BAD if temp < 0 else ACCENT)
 	label(box, "俯视布局 · %s 格 | 已占用 %d / %d" % [Data.size_text(dim), game.occupied_cells(selected_car_uid), dim.x * dim.y], 14, MUTED)
 	button(box, "车厢升级 · Lv.%d/4 · 本车仓储 %d" % [Data.car_level(car), Data.car_cargo(car)], "center_mode", ["upgrade"], true, center_mode == "upgrade")
+	render_specialty(box, car.id, Data.car_level(car))
 	if center_mode == "upgrade":
 		render_car_route(box, car)
 	var grid = CarriageGrid.new()
@@ -1104,7 +1105,7 @@ func render_module_details():
 		var level = module.get("level", 1)
 		var grouped = game.specialized(uid)
 		if game.car_batch_bonus(uid) > 0:
-			label(box, "满级车厢加成 · +1 批/回合", 13, GOLD)
+			label(box, "车厢加成 · +%d 批/回合" % game.car_batch_bonus(uid), 13, GOLD)
 		label(box, "Lv.%d · 产能 %d 批/回合 · %s" % [level, game.batch_capacity(uid), "专业化 +1 批" if grouped else "同车两台同型设备配员后各 +1 批"], 14, ACCENT if grouped else MUTED)
 		if Data.UPGRADES.has(level):
 			var gain = "产能 +1 批" if level == 1 or module.id == "recovery" else "每批产出 +1"
@@ -1226,6 +1227,17 @@ func render_module_construction():
 	button(panel, "制造 → 模块库", "build_module", [module_build_id], game.can_build_module(module_build_id), true)
 	label(panel, "建造后不会自动占用车厢格子；安装时不再支付材料。", 13, MUTED)
 
+func render_specialty(parent: Node, kind: String, level: int):
+	var path = Data.CAR_PATHS[kind]
+	if not path.has("machines"):
+		return
+	var names: Array[String] = []
+	for id in path.machines:
+		var note = "" if id in game.unlocked_blueprints else "（需研发）"
+		names.append(Data.MODULES[id].name + note)
+	label(parent, "专属设备 · " + " / ".join(names), 14, ACCENT)
+	label(parent, "已配员的匹配设备每台 +%d 批/回合 · 满级共 +2 批，其他设备可正常安装。" % (2 if level == 4 else 1), 13, GOLD)
+
 func render_car_route(parent: Node, car: Dictionary, preview := false):
 	var level = Data.car_level(car)
 	var rows = Data.car_route(car)
@@ -1236,7 +1248,8 @@ func render_car_route(parent: Node, car: Dictionary, preview := false):
 		label(parent, "%sLv.%d  %s · %s 格 · 仓储 %d" % [prefix, index + 1, row.name, Data.size_text(row.size), row.cargo], 14, ACCENT if current else TEXT)
 		if index > 0 and (preview or index >= level):
 			label(parent, Data.cost_text(row.cost), 13, MUTED)
-	label(parent, "满级效果 · " + Data.CAR_PATHS[car.id].effect, 14, GOLD)
+	if not Data.CAR_PATHS[car.id].has("machines"):
+		label(parent, "满级效果 · " + Data.CAR_PATHS[car.id].effect, 14, GOLD)
 	if preview or level == rows.size():
 		return
 	var next = rows[level]
@@ -1259,6 +1272,7 @@ func render_car_construction():
 	picker.select(ids.find(carriage_build_id))
 	picker.item_selected.connect(Callable(self, "build_choice_changed").bind(ids, "car"))
 	panel.add_child(picker)
+	render_specialty(panel, carriage_build_id, 1)
 	render_cost(panel, Data.CARRIAGES[carriage_build_id])
 	label(panel, "增加 %d 格共享货舱容量（电力独立）。货运车厢以较小设备空间换取更大仓储。" % Data.CARRIAGES[carriage_build_id]["cargo"], 13, ACCENT)
 	button(panel, "建造并加入编组", "build_car", [carriage_build_id], game.can_build_car(carriage_build_id), true)

@@ -20,6 +20,19 @@ func run():
 	scene.action("start", [36])
 	await process_frame
 	scene.select_module(machine)
+	scene.action("center_mode", ["car"])
+	scene.build_choice_changed(0, ["smelter"], "car")
+	await process_frame
+	scene.game.inventory.steel = 8
+	scene.game.inventory.structure = 1
+	scene.action("build_car", ["smelter"])
+	await process_frame
+	assert(scene.game.car_for(scene.selected_car_uid).id == "smelter")
+	scene.action("arrange_module", [machine, scene.selected_car_uid])
+	await process_frame
+	assert(scene.game.car_batch_bonus(machine) == 1)
+	scene.action("start", [36])
+	scene.select_module(machine)
 	var first_car = scene.selected_car_uid
 	scene.action("center_mode", ["upgrade"])
 	await process_frame
@@ -233,5 +246,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.24 UI SMOKE PASS")
+	print("V0.24.1 UI SMOKE PASS")
 	quit()

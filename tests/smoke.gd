@@ -1285,7 +1285,7 @@ func test_dispatch():
 	check(tasks.size() == 2 and not tasks[0].key.begins_with("stock:") and tasks[1].key.begins_with("stock:"), "contract ahead of preserved stock queue")
 
 func test_car_paths():
-	var capacities = {"light": 65, "standard": 120, "heavy": 200, "freight": 400, "workshop": 90}
+	var capacities = {"smelter": 100, "chemistry": 90, "electronics": 70, "food": 110, "light": 65, "standard": 120, "heavy": 200, "freight": 400, "workshop": 90}
 	for kind in Data.CARRIAGES:
 		var game = new_game(36, true)
 		var uid = game.add_car(kind)
@@ -1293,9 +1293,9 @@ func test_car_paths():
 		var machine = module_uid(game, "material")
 		check(game.arrange_module(machine, uid), "place before retrofit")
 		var installed = game.modules[machine].duplicate(true)
-		var base = game.batch_capacity(machine)
+		var base = game.batch_capacity(machine) - game.car_batch_bonus(machine)
 		game.credits = 500
-		for item in ["steel", "polymer", "structure", "board", "repair"]:
+		for item in ["steel", "polymer", "structure", "board", "repair", "glass", "conductor"]:
 			game.inventory[item] = 10
 		var route = Data.car_route(car)
 		var cash = game.credits
@@ -1316,7 +1316,7 @@ func test_car_paths():
 			check(game.cargo_capacity() - before == next.cargo - route[i - 1].cargo, "shared capacity increases")
 			check(game.modules[machine] == installed, "layout and settings retained")
 		check(game.next_car_upgrade(uid).is_empty() and Data.car_cargo(car) == capacities[kind], "terminal capacity")
-		check(game.batch_capacity(machine) == base + int(kind in ["heavy", "workshop"]), "factory bonus")
+		check(game.batch_capacity(machine) == base + (2 if kind == "smelter" else int(kind in ["heavy", "workshop"])), "factory bonus")
 		var save = "user://car_upgrade_24.save"
 		var loaded = new_game(77, true)
 		check(game.save_campaign(save) and loaded.load_campaign(save) and Data.car_level(loaded.car_for(uid)) == 4 and loaded.cargo_capacity() == game.cargo_capacity(), "save upgraded train")
@@ -1332,7 +1332,51 @@ func test_car_paths():
 	var cash = legacy.credits
 	check(not legacy.extend_car(old.uid, "final") and legacy.credits == cash, "insufficient materials")
 
+func test_specialty_cars():
+	var pairs = {"smelter": ["material", "rolling"], "chemistry": ["chemical"], "electronics": ["precision"], "food": ["bio"]}
+	for kind in pairs:
+		for id in pairs[kind]:
+			var game = new_game(36, true)
+			game.credits = 500
+			for item in Data.CARRIAGES[kind].materials:
+				game.inventory[item] = 10
+			var car = game.build_car(kind)
+			check(car > 0, "specialty car can be built")
+			for old in game.production_order():
+				if game.role(old) == "production":
+					game.adjust_worker(old, -10)
+			var uid = game.add_module(id)
+			check(game.arrange_module(uid, car), "install matching equipment")
+			var baseline = game.modules[uid].workers
+			check(baseline == 1 and game.batch_capacity(uid) == 2, "base specialty bonus")
+			for i in range(3):
+				var stage = game.next_car_upgrade(car)
+				for item in stage.cost.materials:
+					game.inventory[item] = 10
+				check(game.extend_car(car, stage.step), "specialty upgrade")
+				check(game.car_batch_bonus(uid) == (2 if i == 2 else 1), "stage-specific bonus")
+			game.adjust_worker(uid, -1)
+			check(game.batch_capacity(uid) == 0 and game.car_batch_bonus(uid) == 0, "unattended machines idle")
+			game.adjust_worker(uid, 1)
+			var recipe = game.recipe_for(uid)
+			var product = recipe.output.keys()[0]
+			game.inventory[product] = 0
+			for item in recipe.input:
+				game.inventory[item] = recipe.input[item] * 3
+			game.industry_limit = 12
+			game.inventory.power = game.power_capacity()
+			var plan = game.plan_stock(product, recipe.output[product] * 3)
+			check(not plan.steps.is_empty() and plan.steps[-1].capacity == 3, "planner uses specialty capacity")
+			var preview = game.preview_production(uid)
+			check(preview.count == 3, "forecast uses specialty capacity: " + id)
+			game.depart(0)
+			game.step()
+			check(game.last_tick.flows[uid].count == preview.count and game.stock(product) == preview.count * recipe.output[product], "production agrees with forecast")
+			game.run_to_station()
+			check(game.arrange_module(uid, game.cars[0].uid) and game.car_batch_bonus(uid) == 0, "transfer clears specialty bonus")
+
 func _initialize():
+	test_specialty_cars()
 	test_car_paths()
 	test_dispatch()
 	test_industrial_building()
@@ -1361,5 +1405,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.24 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.24.1 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

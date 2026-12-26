@@ -226,6 +226,10 @@ const UPGRADES = {
 	2: {"credits": 38, "materials": {"structure": 2, "polymer": 1}},
 }
 const CARRIAGES = {
+	"smelter": {"cargo": 55, "name": "冶炼车厢", "size": Vector2i(8, 4), "color": Color("#d98149"), "credits": 34, "materials": {"steel": 4, "structure": 1}},
+	"chemistry": {"cargo": 50, "name": "化工车厢", "size": Vector2i(7, 4), "color": Color("#ad88d8"), "credits": 32, "materials": {"steel": 3, "polymer": 2}},
+	"electronics": {"cargo": 40, "name": "电子制造车厢", "size": Vector2i(6, 4), "color": Color("#51bfb9"), "credits": 36, "materials": {"steel": 3, "conductor": 2}},
+	"food": {"cargo": 60, "name": "食品加工车厢", "size": Vector2i(7, 3), "color": Color("#8fb86f"), "credits": 30, "materials": {"steel": 3, "glass": 2}},
 	"workshop": {"cargo": 65, "name": "宽体工业车厢", "size": Vector2i(10, 5), "color": Color("#be8750"), "credits": 42, "materials": {"structure": 2, "steel": 3}},
 	"light": {"cargo": 45, "name": "轻型车厢", "size": Vector2i(6, 3), "color": Color("#9aaeb2"), "credits": 16, "materials": {"steel": 2}},
 	"standard": {"cargo": 70, "name": "标准车厢", "size": Vector2i(8, 4), "color": Color("#75a7ad"), "credits": 22, "materials": {"steel": 3, "polymer": 1}},
@@ -234,6 +238,18 @@ const CARRIAGES = {
 }
 # Stages follow the original extension flags so existing purchases remain valid.
 const CAR_PATHS = {
+	"smelter": {"steps": ["length", "width", "final"], "cargo": [0, 10, 25, 45],
+		"machines": ["material", "rolling"], "stages": ["连铸工段", "轧制工段"], "name": "联合冶金车", "extra": Vector2i.ZERO,
+		"cost": {"credits": 72, "materials": {"structure": 4, "repair": 3}}},
+	"chemistry": {"steps": ["width", "length", "final"], "cargo": [0, 10, 20, 40],
+		"machines": ["chemical"], "stages": ["分离工段", "合成工段"], "name": "精细化工车", "extra": Vector2i.ZERO,
+		"cost": {"credits": 65, "materials": {"polymer": 5, "glass": 3, "board": 1}}},
+	"electronics": {"steps": ["length", "width", "final"], "cargo": [0, 5, 15, 30],
+		"machines": ["precision"], "stages": ["布线工段", "贴装工段"], "name": "精密电子车", "extra": Vector2i.ZERO,
+		"cost": {"credits": 75, "materials": {"board": 3, "conductor": 4}}},
+	"food": {"steps": ["width", "length", "final"], "cargo": [0, 15, 30, 50],
+		"machines": ["bio"], "stages": ["净化工段", "封装工段"], "name": "生物制品车", "extra": Vector2i.ZERO,
+		"cost": {"credits": 60, "materials": {"glass": 3, "structure": 2, "polymer": 3}}},
 	"light": {"steps": ["length", "width", "final"], "cargo": [0, 5, 10, 20],
 		"name": "轻型多用途车", "extra": Vector2i(2, 0), "effect": "额外加长 2 列",
 		"cost": {"credits": 24, "materials": {"steel": 3, "polymer": 2}}},
@@ -275,6 +291,8 @@ static func car_route(car: Dictionary) -> Array:
 	for step in steps:
 		state[step] = true
 		var title = path.name if step == "final" else ("加长 2 列" if step == "length" else "加宽 1 行")
+		if path.has("stages") and step != "final":
+			title = path.stages[rows.size() - 1] + " · " + title
 		rows.append({"step": step, "name": title, "size": car_dimensions(state), "cargo": car_cargo(state),
 			"cost": path.cost if step == "final" else EXTENSIONS[step]})
 	return rows

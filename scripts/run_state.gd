@@ -337,7 +337,12 @@ func extend_car(uid: int, axis: String) -> bool:
 func car_batch_bonus(uid: int) -> int:
 	var m = modules[uid]
 	var car = car_for(m.car_uid)
-	if m.workers <= 0 or role(uid) != "production" or not car.get("final", false):
+	if m.workers <= 0 or role(uid) != "production" or car.is_empty():
+		return 0
+	var path = Data.CAR_PATHS[car.id]
+	if m.id in path.get("machines", []):
+		return 2 if car.get("final", false) else 1
+	if not car.get("final", false):
 		return 0
 	return int(car.id == "workshop" or (car.id == "heavy" and m.id in ["material", "rolling", "assembly"]))
 
