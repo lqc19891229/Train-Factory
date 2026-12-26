@@ -232,6 +232,53 @@ const CARRIAGES = {
 	"heavy": {"cargo": 100, "name": "重型车厢", "size": Vector2i(10, 4), "color": Color("#c69a66"), "credits": 32, "materials": {"structure": 2, "steel": 2}},
 	"freight": {"cargo": 180, "name": "专用货运车厢", "size": Vector2i(4, 3), "color": Color("#c7a65d"), "credits": 30, "materials": {"steel": 4, "polymer": 2}},
 }
+# Stages follow the original extension flags so existing purchases remain valid.
+const CAR_PATHS = {
+	"light": {"steps": ["length", "width", "final"], "cargo": [0, 5, 10, 20],
+		"name": "轻型多用途车", "extra": Vector2i(2, 0), "effect": "额外加长 2 列",
+		"cost": {"credits": 24, "materials": {"steel": 3, "polymer": 2}}},
+	"standard": {"steps": ["length", "width", "final"], "cargo": [0, 10, 25, 50],
+		"name": "综合作业车", "extra": Vector2i(0, 1), "effect": "额外加宽 1 行",
+		"cost": {"credits": 40, "materials": {"structure": 2, "polymer": 2}}},
+	"heavy": {"steps": ["width", "length", "final"], "cargo": [0, 20, 50, 100],
+		"name": "重工制造车", "extra": Vector2i.ZERO, "effect": "已配员的材料加工机、轧钢机、工业装配机各 +1 批/回合",
+		"cost": {"credits": 64, "materials": {"structure": 4, "repair": 2}}},
+	"freight": {"steps": ["length", "width", "final"], "cargo": [0, 50, 110, 220],
+		"name": "大宗物流车", "extra": Vector2i.ZERO, "effect": "单车仓储达到 400 件",
+		"cost": {"credits": 58, "materials": {"steel": 6, "structure": 3}}},
+	"workshop": {"steps": ["width", "length", "final"], "cargo": [0, 5, 15, 25],
+		"name": "自动化工厂车", "extra": Vector2i.ZERO, "effect": "已配员的生产设备各 +1 批/回合",
+		"cost": {"credits": 82, "materials": {"structure": 4, "board": 3}}},
+}
+
+static func car_level(car: Dictionary) -> int:
+	return 1 + int(car.get("length", false)) + int(car.get("width", false)) + int(car.get("final", false))
+
+static func car_cargo(car: Dictionary) -> int:
+	return CARRIAGES[car.id].cargo + CAR_PATHS[car.id].cargo[car_level(car) - 1]
+
+static func car_dimensions(car: Dictionary) -> Vector2i:
+	var extra = CAR_PATHS[car.id].extra if car.get("final", false) else Vector2i.ZERO
+	return CARRIAGES[car.id].size + extra + Vector2i(2 if car.get("length", false) else 0, 1 if car.get("width", false) else 0)
+
+static func car_name(car: Dictionary) -> String:
+	return CAR_PATHS[car.id].name if car.get("final", false) else CARRIAGES[car.id].name
+
+static func car_route(car: Dictionary) -> Array:
+	var path = CAR_PATHS[car.id]
+	var state = {"id": car.id}
+	var rows = [{"name": "基础车体", "size": car_dimensions(state), "cargo": car_cargo(state)}]
+	# A legacy car may have bought the second axis first. Show that actual history.
+	var steps = path.steps.duplicate()
+	if car.get(steps[1], false) and not car.get(steps[0], false):
+		steps = [steps[1], steps[0], "final"]
+	for step in steps:
+		state[step] = true
+		var title = path.name if step == "final" else ("加长 2 列" if step == "length" else "加宽 1 行")
+		rows.append({"step": step, "name": title, "size": car_dimensions(state), "cargo": car_cargo(state),
+			"cost": path.cost if step == "final" else EXTENSIONS[step]})
+	return rows
+
 const STATIONS = [
 	{"name": "红锈矿站", "faction": "轨道联盟", "kind": "矿业站", "raw": ["iron_ore", "coal", "scrap"], "demand": ["repair", "structure", "insulation"], "bias": 0, "desc": "旧矿站在解冻窗口开放矿坑。"},
 	{"name": "白盐冰原", "faction": "冰原拾荒者", "kind": "矿业站", "raw": ["ice", "quartz", "coal"], "demand": ["insulation", "fuel_pack", "structure"], "bias": -5, "desc": "露天采石场易被冻雨封闭。"},

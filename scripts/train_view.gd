@@ -145,7 +145,7 @@ func _draw():
 	for i in range(count):
 		var x = x_start + i * (car_w + 9.0)
 		var base = Color("#314653") if i == 0 else Data.CARRIAGES[car_list[i - 1]["id"]]["color"]
-		var title = "零号引擎" if i == 0 else "%d号%s" % [i, Data.CARRIAGES[car_list[i - 1]["id"]]["name"]]
+		var title = "零号引擎" if i == 0 else "%d号%s" % [i, Data.car_name(car_list[i - 1])]
 		var body = Rect2(x, y, car_w, body_h)
 		draw_rect(Rect2(x + 4, y + 4, car_w, body_h + 4), Color("#0d141a"))
 		if i == 0:
@@ -157,6 +157,9 @@ func _draw():
 		draw_rect(body, base, false, 2.0)
 		draw_rect(Rect2(x + 3, y + 3, car_w - 6, 8), base.darkened(0.2))
 		draw_rect(Rect2(x + 6, y + body_h - 14.0, car_w - 12, 10), base.darkened(0.60))
+		if i > 0:
+			for mark in range(Data.car_level(car_list[i - 1]) - 1):
+				draw_rect(Rect2(x + 6 + mark * 7, y + 5, 4, 4), Color("#ffe2a4"))
 		if i == 0:
 			draw_rect(Rect2(x + 8, y + 15, car_w * 0.37, 20), Color("#62b6ba"))
 			draw_rect(Rect2(x + car_w * 0.58, y + 18, car_w * 0.29, 5), Color("#dcab62"))

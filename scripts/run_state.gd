@@ -212,7 +212,7 @@ func change_stock(id: String, delta: int):
 func cargo_capacity() -> int:
 	var total = 0
 	for car in cars:
-		total += int(Data.CARRIAGES[car["id"]]["cargo"])
+		total += Data.car_cargo(car)
 	return total
 
 func freight_onboard() -> int:
@@ -313,19 +313,33 @@ func car_size(uid: int) -> Vector2i:
 	var car = car_for(uid)
 	if car.is_empty():
 		return Vector2i.ZERO
-	return Data.CARRIAGES[car["id"]]["size"] + Vector2i(2 if car.get("length", false) else 0, 1 if car.get("width", false) else 0)
+	return Data.car_dimensions(car)
+
+func next_car_upgrade(uid: int) -> Dictionary:
+	var car = car_for(uid)
+	if car.is_empty() or Data.car_level(car) >= 4:
+		return {}
+	return Data.car_route(car)[Data.car_level(car)]
 
 func can_extend_car(uid: int, axis: String) -> bool:
-	var car = car_for(uid)
-	return phase == "station" and not car.is_empty() and Data.EXTENSIONS.has(axis) and not car.get(axis, false) and build_shortfall(Data.EXTENSIONS[axis]).is_empty()
+	var next = next_car_upgrade(uid)
+	return phase == "station" and not next.is_empty() and next.step == axis and build_shortfall(next.cost).is_empty()
 
 func extend_car(uid: int, axis: String) -> bool:
 	if not can_extend_car(uid, axis):
 		return false
-	pay_cost(Data.EXTENSIONS[axis])
-	car_for(uid)[axis] = true
-	record("第 %d 车扩建至 %s 格。" % [car_index(uid) + 1, Data.size_text(car_size(uid))])
+	var car = car_for(uid)
+	pay_cost(next_car_upgrade(uid).cost)
+	car[axis] = true
+	record("第 %d 车 · %s Lv.%d · %s 格 · 仓储 %d" % [car_index(uid) + 1, Data.car_name(car), Data.car_level(car), Data.size_text(car_size(uid)), Data.car_cargo(car)])
 	return true
+
+func car_batch_bonus(uid: int) -> int:
+	var m = modules[uid]
+	var car = car_for(m.car_uid)
+	if m.workers <= 0 or role(uid) != "production" or not car.get("final", false):
+		return 0
+	return int(car.id == "workshop" or (car.id == "heavy" and m.id in ["material", "rolling", "assembly"]))
 
 func can_upgrade_machine(uid: int) -> bool:
 	if phase != "station" or not modules.has(uid) or role(uid) != "production" or modules[uid]["car_uid"] == -1:
@@ -356,7 +370,7 @@ func batch_capacity(uid: int) -> int:
 	var m = modules[uid]
 	if m.car_uid == -1 or m.workers <= 0:
 		return 0
-	return m.workers + int(m.get("level", 1) >= 2) + int(specialized(uid)) + int(m.id == "recovery" and m.get("level", 1) == 3)
+	return m.workers + car_batch_bonus(uid) + int(m.get("level", 1) >= 2) + int(specialized(uid)) + int(m.id == "recovery" and m.get("level", 1) == 3)
 
 func industrial_recipe(uid: int, index: int) -> Dictionary:
 	var m = modules[uid]

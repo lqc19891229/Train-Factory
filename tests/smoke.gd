@@ -1284,7 +1284,56 @@ func test_dispatch():
 	var tasks = orders.modules[assembly].queue
 	check(tasks.size() == 2 and not tasks[0].key.begins_with("stock:") and tasks[1].key.begins_with("stock:"), "contract ahead of preserved stock queue")
 
+func test_car_paths():
+	var capacities = {"light": 65, "standard": 120, "heavy": 200, "freight": 400, "workshop": 90}
+	for kind in Data.CARRIAGES:
+		var game = new_game(36, true)
+		var uid = game.add_car(kind)
+		var car = game.car_for(uid)
+		var machine = module_uid(game, "material")
+		check(game.arrange_module(machine, uid), "place before retrofit")
+		var installed = game.modules[machine].duplicate(true)
+		var base = game.batch_capacity(machine)
+		game.credits = 500
+		for item in ["steel", "polymer", "structure", "board", "repair"]:
+			game.inventory[item] = 10
+		var route = Data.car_route(car)
+		var cash = game.credits
+		check(not game.extend_car(uid, "final") and game.credits == cash, "skip blocked")
+		for i in range(1, 4):
+			var next = game.next_car_upgrade(uid)
+			check(next == route[i], "preview matches upgrade")
+			cash = game.credits
+			var before = game.cargo_capacity()
+			var materials = game.inventory.duplicate()
+			game.phase = "travel"
+			check(not game.extend_car(uid, next.step), "cannot upgrade in transit")
+			game.phase = "station"
+			check(game.extend_car(uid, next.step) and not game.extend_car(uid, next.step), "exactly one stage")
+			check(game.credits == cash - next.cost.credits and game.car_size(uid) == next.size, "upgrade cost and size")
+			for item in next.cost.materials:
+				check(game.stock(item) == materials[item] - next.cost.materials[item], "upgrade material cost")
+			check(game.cargo_capacity() - before == next.cargo - route[i - 1].cargo, "shared capacity increases")
+			check(game.modules[machine] == installed, "layout and settings retained")
+		check(game.next_car_upgrade(uid).is_empty() and Data.car_cargo(car) == capacities[kind], "terminal capacity")
+		check(game.batch_capacity(machine) == base + int(kind in ["heavy", "workshop"]), "factory bonus")
+		var save = "user://car_upgrade_24.save"
+		var loaded = new_game(77, true)
+		check(game.save_campaign(save) and loaded.load_campaign(save) and Data.car_level(loaded.car_for(uid)) == 4 and loaded.cargo_capacity() == game.cargo_capacity(), "save upgraded train")
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(save))
+		check(game.arrange_module(machine, game.cars[0].uid) and game.batch_capacity(machine) == base, "bonus follows carriage")
+	var legacy = new_game(36, true)
+	var old = legacy.cars[0]
+	old["width"] = true
+	check(Data.car_level(old) == 2 and legacy.next_car_upgrade(old.uid).step == "length", "legacy width-only route")
+	check(legacy.extend_car(old.uid, "length") and legacy.car_size(old.uid) == Vector2i(10, 5), "preserve legacy width")
+	legacy.inventory.board = 0
+	legacy.inventory.structure = 0
+	var cash = legacy.credits
+	check(not legacy.extend_car(old.uid, "final") and legacy.credits == cash, "insufficient materials")
+
 func _initialize():
+	test_car_paths()
 	test_dispatch()
 	test_industrial_building()
 	test_production_flow()
@@ -1312,5 +1361,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.23 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.24 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

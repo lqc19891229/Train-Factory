@@ -21,7 +21,11 @@ func run():
 	await process_frame
 	scene.select_module(machine)
 	var first_car = scene.selected_car_uid
+	scene.action("center_mode", ["upgrade"])
+	await process_frame
+	assert(scene.game.next_car_upgrade(first_car).step == "length")
 	scene.action("extend_car", [first_car, "length"])
+	assert(scene.game.next_car_upgrade(first_car).step == "width")
 	scene.action("upgrade_machine", [machine])
 	await process_frame
 	assert(scene.game.car_size(first_car) == Vector2i(10, 4))
@@ -229,5 +233,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.23 UI SMOKE PASS")
+	print("V0.24 UI SMOKE PASS")
 	quit()
