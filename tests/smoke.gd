@@ -1405,5 +1405,5 @@ func _initialize():
 	archive_test()
 	for seed_value in [36, 2026, 77]:
 		industrial_campaign(seed_value)
-	print("V0.25 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
+	print("V0.25.1 SMOKE ", "PASS" if failures == 0 else "FAIL", " failures=", failures)
 	quit(0 if failures == 0 else 1)

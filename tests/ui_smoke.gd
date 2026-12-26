@@ -11,6 +11,9 @@ func run():
 	scene.game.persist_archive = false
 	scene.action("start", [36])
 	await process_frame
+	assert(scene.map_view.is_visible_in_tree() and not scene.drawer.visible and not scene.train.visible)
+	scene.action("center_mode", ["guide"])
+	await process_frame
 	assert(scene.find_child("FirstJourney", true, false) != null)
 	scene.action("guide_toggle", [])
 	await process_frame
@@ -253,5 +256,5 @@ func run():
 	scene.action("open_economy", [city["id"]])
 	await process_frame
 	assert(scene.center_mode == "economy")
-	print("V0.25 UI SMOKE PASS")
+	print("V0.25.1 UI SMOKE PASS")
 	quit()

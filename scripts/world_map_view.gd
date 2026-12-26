@@ -6,6 +6,7 @@ var forecast_offset = 0
 var selected = ""
 var map_font: Font
 var planned = {}
+var badges = {}
 
 func setup(state, future: int, selected_id: String, font: Font):
 	game = state
@@ -19,7 +20,7 @@ func setup(state, future: int, selected_id: String, font: Font):
 	queue_redraw()
 
 func project(pos: Vector2) -> Vector2:
-	return Vector2(36 + pos.x / 6.0 * (size.x - 72), 48 + pos.y / 2.0 * (size.y - 100))
+	return Vector2(66 + pos.x / 6.0 * (size.x - 132), 65 + pos.y / 2.0 * (size.y - 138))
 
 func _draw():
 	if game == null:
@@ -27,14 +28,19 @@ func _draw():
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#14212a"))
 	# Weather is sampled at map coordinates, with the same forecast function as travel.
 	var tick = game.clock + forecast_offset
-	var colors = [Color("#253730"), Color("#a47630"), Color("#a13746"), Color("#346e94")]
+	var colors = [Color("#192e30"), Color("#75512b"), Color("#772e40"), Color("#255072")]
 	var cell = Vector2(size.x / 48.0, size.y / 24.0)
 	for x in range(48):
 		for y in range(24):
 			var point = Vector2((x + 0.5) * cell.x, (y + 0.5) * cell.y)
-			var pos = Vector2((point.x - 36) * 6.0 / maxf(1, size.x - 72), (point.y - 48) * 2.0 / maxf(1, size.y - 100))
+			var pos = Vector2((point.x - 66) * 6.0 / maxf(1, size.x - 132), (point.y - 65) * 2.0 / maxf(1, size.y - 138))
 			var weather = Weather.at_position(pos, tick, 0, game.world.front_offset)
 			draw_rect(Rect2(Vector2(x, y) * cell, cell + Vector2.ONE), colors[weather["phase"]])
+	badges.clear()
+	for x in range(0, int(size.x), 36):
+		draw_line(Vector2(x, 0), Vector2(x, size.y), Color(0.8, 1, 1, 0.045))
+	for y in range(0, int(size.y), 36):
+		draw_line(Vector2(0, y), Vector2(size.x, y), Color(0.8, 1, 1, 0.045))
 	for edge in game.world.edges:
 		var a = project(game.world.nodes[edge["a"]]["pos"])
 		var b = project(game.world.nodes[edge["b"]]["pos"])
@@ -81,19 +87,38 @@ func _draw():
 		var built = game.world_stations[id].development_completed.size()
 		for stage in range(built):
 			draw_rect(Rect2(point + Vector2(-8 + stage * 6, -21), Vector2(4, 5)), Color("#ffce80"))
-		var caption = "首" if id == game.CAPITAL_ID else ("港" if id == "start" else ("枢" if id == "goal" else id))
 		if map_font:
-			draw_string(map_font, point + Vector2(-12, 25), caption, HORIZONTAL_ALIGNMENT_CENTER, 24, 13, Color.WHITE)
+			var title = str(game.world_stations[id].name)
+			var width = minf(150, (size.x - 132) / 6.0 - 6)
+			var font_size = 15 if width >= 136 else 12
+			if width < 114:
+				title = title.split(" · ")[0]
+			if width < 80:
+				title = id
+			width = clampf(map_font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 20, 44, maxf(44, width))
+			var badge = Rect2(clampf(point.x - width / 2, 2, size.x - width - 2), point.y + 19, width, 26)
+			badges[id] = badge
+			draw_rect(badge, Color("#0f1e26"))
+			if id == selected:
+				draw_rect(badge, Color("#65d3c6"), false, 1)
+			draw_string(map_font, badge.position + Vector2(2, 18), title, HORIZONTAL_ALIGNMENT_CENTER, width - 4, font_size, Color("#ecf6f4"))
 	var train_point = project(game.train_position())
 	draw_circle(train_point, 15, Color("#14212a"))
 	draw_circle(train_point, 11, Color("#ff6976") if not game.fatal_weather.is_empty() else Color("#ffb657"))
 	draw_rect(Rect2(train_point - Vector2(7, 4), Vector2(14, 8)), Color("#302c24"))
 	draw_rect(Rect2(Vector2.ZERO, size), Color("#50616a"), false, 1.0)
 
+func _get_tooltip(at_position: Vector2) -> String:
+	for id in game.world.nodes:
+		if project(game.world.nodes[id].pos).distance_to(at_position) < 23 or badges.get(id, Rect2()).has_point(at_position):
+			var city = game.world_stations[id]
+			return "%s · %s · Lv.%d" % [city.name, city.city_type, city.development]
+	return ""
+
 func _gui_input(event):
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		for id in game.world.nodes:
-			if project(game.world.nodes[id]["pos"]).distance_to(event.position) < 23:
+			if project(game.world.nodes[id]["pos"]).distance_to(event.position) < 23 or badges.get(id, Rect2()).has_point(event.position):
 				node_selected.emit(id)
 				accept_event()
 				return

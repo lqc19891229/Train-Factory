@@ -17,6 +17,7 @@ func run():
 	var game = scene.game
 	game.persist_archive = false
 	scene.action("start", [36])
+	scene.action("center_mode", ["guide"])
 	await process_frame
 	var before = game.inventory.duplicate(true)
 	var modules = game.modules.duplicate(true)
@@ -28,6 +29,7 @@ func run():
 		await process_frame
 	press(scene.center_content, "升级至 Lv.2")
 	await process_frame
+	scene.action("center_mode", ["guide"])
 	press(scene.find_child("FirstJourney", true, false), "投入 1 件")
 	await process_frame
 	assert(Guide.progress(game).values().count(true) == 6)
@@ -40,5 +42,5 @@ func run():
 	assert(game.load_campaign(path))
 	assert(game.guide.hidden and Guide.progress(game).values().count(true) == 6)
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
-	print("V0.25 ONBOARDING PASS")
+	print("V0.25.1 ONBOARDING PASS")
 	quit()
